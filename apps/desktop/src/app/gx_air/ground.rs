@@ -108,8 +108,9 @@ impl GhostexGpuiApp {
         }
     }
 
+    /// The Inbox has a title of its own, so the row over it stays as low as Gx Max's.
     pub(crate) fn workarea_header_height(&self) -> f32 {
-        if self.gx_air_on() {
+        if self.gx_air_on() && self.takeover_page_on().is_none() {
             GX_AIR_HEADER_HEIGHT
         } else {
             WORKAREA_HEADER_HEIGHT
