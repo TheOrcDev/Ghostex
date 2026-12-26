@@ -155,6 +155,7 @@ Configures built-in, custom, and ACP agents, Native vs. Terminal-based mode, CLI
   - **Claude in Chrome**: On by default for Claude chats (`claudeInChrome`; user-only to turn back on).
 - **Key capabilities**:
   - **Supported agents**: Claude Code, Codex, Grok Build, OpenCode (v2 only), Pi, OMP, Antigravity, Hermes, Kiro CLI, Muse Code, fx, ZCode, Freebuff, DeepSeek Harness, Empryo, plus Custom agents and **Any ACP agent** (`ghostex acp-agents add`). (Cursor CLI and Gemini CLI are retired.)
+  - **Hermes's model**: New Hermes chats start on the model in Hermes's own settings (`model.default` in its `config.yaml`), unless a default is set for it in Ghostex (`agentDefaultModels`). Switching the model in one chat changes that chat only.
   - **Native vs. Terminal-based (`agentSessionMode`)**: Native is default for new installs on supported agents (needs no resume hooks, supports in-chat permission modes and Rewind on Claude/Codex). Switch via `•••` menu (hidden when Experience is Regular). Native Claude checks ask rules and blocks catastrophic `rm -rf`; Native Codex enforces `.codex/config.toml` sandboxes and Ghostex secret folders.
   - **CLI install/update & hooks**: Uses official installers (or `mise` if already mise-managed). Claude, Codex, and OpenCode need no hooks (native files read directly); other agents use `ghostex agent-hooks`.
   - **Actions**: Per-project and Global saved terminal commands or browser URLs (Start button + hotkeys Start Action 1–5).
