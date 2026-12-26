@@ -326,7 +326,10 @@ impl NativeChatView {
     ) {
         let wanted = self.session_details.wanted && self.session_details_placeable();
         let pane = self.session_details.pane_bounds.get().size.width.as_f32();
-        let fits = super::coordinator_board::side_panel_fits(pane, p.scale);
+        let fits = match self.session_details.air {
+            Some(_) => pane >= (air::WIDTH + air::CHAT_MIN_WIDTH) * p.scale,
+            None => super::coordinator_board::side_panel_fits(pane, p.scale),
+        };
         let docked = wanted && fits;
         if self.session_details.docked != docked {
             self.session_details.docked = docked;
@@ -343,7 +346,7 @@ impl NativeChatView {
         }
         let frame = self.session_details.motion.sample(
             docked,
-            PANEL_WIDTH * p.scale,
+            self.session_details_width() * p.scale,
             0.0,
             cx.reduce_motion(),
             web_time::Instant::now(),
@@ -382,17 +385,17 @@ impl NativeChatView {
         }
     }
 
-    /// The floating card, under the header's button and as wide as the docked column.
-    fn open_session_details_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.session_details.wanted || self.session_details.docked {
-            return;
+    fn session_details_width(&self) -> f32 {
+        match self.session_details.air {
+            Some(_) => air::WIDTH,
+            None => PANEL_WIDTH,
         }
-        let Some(height) = self.session_details_menu_height() else {
-            return;
-        };
+    }
+
+    /// The header's button, which the floating card opens under.
+    fn session_details_anchor(&self) -> Bounds<Pixels> {
         let pane = self.bounds.get();
-        let anchor = self
-            .session_details
+        self.session_details
             .anchor
             .as_ref()
             .map(|anchor| anchor.get())
@@ -403,12 +406,23 @@ impl NativeChatView {
                     gpui::point(pane.origin.x + pane.size.width - px(8.0), pane.origin.y),
                     gpui::size(px(0.0), px(0.0)),
                 )
-            });
+            })
+    }
+
+    /// The floating card, under the header's button and as wide as the docked column.
+    fn open_session_details_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session_details.wanted || self.session_details.docked {
+            return;
+        }
+        let Some(height) = self.session_details_menu_height() else {
+            return;
+        };
+        let anchor = self.session_details_anchor();
         self.menu_side = Some(super::option_menu::MenuSide::Right);
         self.show_chat_menu(
             vec![json!({"pillMenu": {"id": SESSION_DETAILS_MENU, "height": height}})],
             anchor,
-            PANEL_WIDTH,
+            self.session_details_width(),
             window,
             cx,
         );
@@ -536,11 +550,11 @@ impl NativeChatView {
         self.session_details.dock_width = if frame.animating {
             frame.extent.max(0.0)
         } else {
-            PANEL_WIDTH * s
+            self.session_details_width() * s
         };
         let column = div()
             .flex_shrink_0()
-            .w(px(PANEL_WIDTH * s))
+            .w(px(self.session_details_width() * s))
             .h_full()
             .min_h_0()
             .child(gpui::AnyView::from(self.session_details_dock_host.clone()))

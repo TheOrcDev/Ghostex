@@ -30,6 +30,9 @@ use std::rc::Rc;
 /// Pages the list shows; the rest are in the list of everything made here.
 const PAGES_SHOWN: usize = 6;
 const FACE: f32 = 72.0;
+/// The panel as it was drawn, narrower than Gx Max's, and the least the chat keeps beside it.
+pub(super) const WIDTH: f32 = 316.0;
+pub(super) const CHAT_MIN_WIDTH: f32 = 420.0;
 const ROW_HEIGHT: f32 = 40.0;
 
 /// Whose chat it is.
@@ -62,7 +65,7 @@ struct Row {
 }
 
 type Open =
-    Box<dyn Fn(&mut NativeChatView, Bounds<Pixels>, &mut Window, &mut Context<NativeChatView>)>;
+    Rc<dyn Fn(&mut NativeChatView, Bounds<Pixels>, &mut Window, &mut Context<NativeChatView>)>;
 
 impl NativeChatView {
     /// `None` in Gx Max.
@@ -126,13 +129,38 @@ impl NativeChatView {
             })
             .on_click(cx.listener(move |chat, _, window, cx| {
                 cx.stop_propagation();
-                open(chat, row.bounds.get(), window, cx);
+                chat.open_air_row(open.clone(), row.bounds.get(), window, cx);
             }))
             .child(
                 canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
                     .absolute()
                     .inset_0(),
             )
+    }
+
+    /// In the docked panel a row's menu opens at the row. The floating card is a menu itself, one
+    /// at a time and in a window of its own, so it closes first and the row's menu takes its place
+    /// under the header.
+    fn open_air_row(
+        &mut self,
+        open: Open,
+        row: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let main = self.main_window.filter(|_| !self.session_details.docked);
+        let Some(main) = main else {
+            open(self, row, window, cx);
+            return;
+        };
+        let anchor = self.session_details_anchor();
+        self.close_pill_menu(cx);
+        cx.spawn(async move |chat, cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                chat.update(cx, |chat, cx| open(chat, anchor, window, cx))
+            });
+        })
+        .detach();
     }
 
     fn air_strip_pills(&self) -> Vec<&Value> {
@@ -188,7 +216,7 @@ impl NativeChatView {
         };
         let row_menu = opens_row_menu(pill);
         let extensions = id == EXTENSIONS_PILL;
-        let open: Open = Box::new(move |chat, bounds, window, cx| {
+        let open: Open = Rc::new(move |chat, bounds, window, cx| {
             chat.activate_chat_pill(&id, row_menu, bounds, window, cx);
         });
         self.air_row(row, open, p, cx)
@@ -212,6 +240,18 @@ impl NativeChatView {
             };
             rows.push(self.air_row(row, open, p, cx).into_any_element());
         };
+        if let Some(model) = self.air_model() {
+            add(
+                "model",
+                "titlebar/cpu.svg",
+                "Model",
+                model,
+                Rc::default(),
+                Rc::new(|chat, bounds, window, cx| {
+                    chat.toggle_model_menu(Some(bounds), window, cx);
+                }),
+            );
+        }
         if self.boosts().is_some() {
             add(
                 "boost",
@@ -219,7 +259,7 @@ impl NativeChatView {
                 "Boost",
                 String::new(),
                 self.boost_pill_bounds.clone(),
-                Box::new(|chat, bounds, window, cx| chat.open_boost_menu(bounds, window, cx)),
+                Rc::new(|chat, bounds, window, cx| chat.open_boost_menu(bounds, window, cx)),
             );
         }
         if let Some(links) = &self.links_pill {
@@ -233,7 +273,7 @@ impl NativeChatView {
                 "Links",
                 masked_string(detail),
                 self.pill_bounds.links.clone(),
-                Box::new(|chat, bounds, _, cx| {
+                Rc::new(|chat, bounds, _, cx| {
                     let anchor = json!({
                         "x": f32::from(bounds.left()),
                         "y": f32::from(bounds.bottom()) + 4.0,
@@ -251,10 +291,32 @@ impl NativeChatView {
                 "Messages you sent",
                 String::new(),
                 self.sent_history_pill_bounds.clone(),
-                Box::new(|chat, _, window, cx| chat.toggle_sent_history(window, cx)),
+                Rc::new(|chat, _, window, cx| chat.toggle_sent_history(window, cx)),
             );
         }
+        add(
+            "more",
+            "titlebar/dots.svg",
+            "More actions",
+            String::new(),
+            Rc::default(),
+            Rc::new(|chat, bounds, window, cx| {
+                chat.composer_button_bounds.more_actions.set(bounds);
+                chat.show_actions(bounds.origin, window, cx);
+            }),
+        );
         rows
+    }
+
+    /// The model and its effort, which Gx Max's message box says.
+    fn air_model(&self) -> Option<String> {
+        let pill = &self.snapshot["modelMenu"]["pill"];
+        let name = text(pill, "label");
+        (!name.is_empty()).then(|| {
+            format!("{name} {}", text(pill, "suffix"))
+                .trim()
+                .to_string()
+        })
     }
 
     /// The chat's newest Live pages, and the way to everything made in it.
@@ -287,7 +349,7 @@ impl NativeChatView {
                 },
                 bounds: Rc::default(),
             };
-            let open: Open = Box::new(move |chat, _, _, cx| {
+            let open: Open = Rc::new(move |chat, _, _, cx| {
                 chat.invoke(json!({ "type": "jumpToQuestion", "id": id }), cx);
             });
             self.air_row(row, open, p, cx).into_any_element()
@@ -301,7 +363,7 @@ impl NativeChatView {
                 dots: Vec::new(),
                 bounds: self.pill_bounds.cell(QUESTIONS_MENU),
             };
-            let open: Open = Box::new(|chat, bounds, window, cx| {
+            let open: Open = Rc::new(|chat, bounds, window, cx| {
                 chat.activate_chat_pill(QUESTIONS_MENU, false, bounds, window, cx);
             });
             self.air_row(row, open, p, cx).into_any_element()
@@ -335,7 +397,9 @@ impl NativeChatView {
             .as_u64()
             .unwrap_or(0)
             .min(PAGES_SHOWN as u64 + 1) as usize;
-        let rows = self.air_strip_pills().len()
+        let rows = 1
+            + self.air_strip_pills().len()
+            + usize::from(self.air_model().is_some())
             + usize::from(self.boosts().is_some())
             + usize::from(self.links_pill.is_some())
             + usize::from(self.snapshot["sentHistory"]["enabled"] == true)
@@ -431,7 +495,7 @@ impl NativeChatView {
                 dots: Vec::new(),
                 bounds: Rc::default(),
             };
-            let open: Open = Box::new(move |chat, _, _, cx| {
+            let open: Open = Rc::new(move |chat, _, _, cx| {
                 chat.host("nameAndFace", json!({ "groupId": project }), cx);
             });
             self.air_row(row, open, p, cx).into_any_element()
