@@ -113,7 +113,7 @@ impl NativeChatView {
                 .into_any_element(),
             );
         }
-        let snoozing = self.catch_up_snoozing(&key);
+        let snoozing = seats["snooze"]["lengths"].is_array() && self.catch_up_snoozing(&key);
         let bar = if snoozing {
             let fills = p.neutral_button_fills();
             self.catch_up_snooze_lengths(&seats["snooze"]["lengths"], fills, p, cx)

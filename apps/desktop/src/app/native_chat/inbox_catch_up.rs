@@ -247,6 +247,7 @@ impl NativeChatView {
         if phase != "ask" {
             if !value.is_object() {
                 self.board.catch_up_seq = None;
+                self.board.catch_up_snooze = None;
             }
         } else {
             let ask = &value["ask"];
@@ -659,16 +660,16 @@ impl NativeChatView {
             }
             _ => None,
         };
-        self.note_catch_up_card(
-            match phase.as_str() {
-                "status" => format!("status:{}", text(&value["card"], "key")),
-                "ask" => format!("ask:{}", text(&value["ask"], "key")),
-                other => other.to_string(),
-            },
-            !page_url.is_empty(),
-            true,
-            cx,
-        );
+        let shown = match phase.as_str() {
+            "status" => format!("status:{}", text(&value["card"], "key")),
+            "ask" => format!("ask:{}", text(&value["ask"], "key")),
+            other => other.to_string(),
+        };
+        // Snooze's lengths left open are not there when the item comes back.
+        if !self.look().shows(&shown) {
+            self.board.catch_up_snooze = None;
+        }
+        self.note_catch_up_card(shown, !page_url.is_empty(), true, cx);
         let mut beside = Vec::new();
         let secret = row_card
             .as_ref()

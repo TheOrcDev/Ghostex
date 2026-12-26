@@ -224,6 +224,11 @@ impl CatchUpLook {
         &self.card
     }
 
+    /// Whether this is the card on screen, as `note_catch_up_card` names it.
+    pub(crate) fn shows(&self, card: &str) -> bool {
+        self.card == card
+    }
+
     /// Whether the card has been on screen long enough to be answered: an answer that comes up right
     /// under the pointer never takes the second click of a press meant for the card before it.
     pub(crate) fn settled(&self) -> bool {
