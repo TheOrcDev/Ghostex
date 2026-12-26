@@ -29,6 +29,7 @@ mod more_menu_panel;
 pub(crate) mod open_timing;
 mod page;
 mod page_submit;
+mod place;
 mod question_steps;
 mod send_bar;
 mod snooze_popover;
@@ -80,14 +81,14 @@ const RESIZE_EDGE: f32 = if cfg!(all(target_os = "windows", not(ghostex_web))) {
 };
 use super::page_band_geometry::{CONTROL_INSET, CONTROL_SIZE};
 use super::page_controls::{ControlGlass, control_button};
+use place::close_more_menu_on_press_beside;
+pub(crate) use place::{PageArea, PagePlace};
 /// The Refresh pill at its widest ("Refreshing…") with its gap.
 const REFRESH_ROOM: f32 = 104.0;
 const ICON_CLOSE: &str = "titlebar/x.svg";
 const ICON_MORE: &str = "titlebar/dots.svg";
 const ICON_REFRESH: &str = "titlebar/refresh.svg";
 const ICON_HIDE: &str = "titlebar/window-minimize.svg";
-const ICON_BESIDE: &str = "titlebar/layout-sidebar-right-expand.svg";
-const ICON_POPUP: &str = "titlebar/app-window.svg";
 /// The pin pair the app's other pins use (session popup, links list, account usage).
 const ICON_PIN_OFF: &str = "titlebar/pin-outline.svg";
 const ICON_PIN_ON: &str = "titlebar/pin-filled.svg";
@@ -126,18 +127,6 @@ const RETRY_AFTER: [Duration; 4] = [
     Duration::from_secs(15),
     Duration::from_secs(20),
 ];
-
-/// Where a page beside the chat was last painted, in the main window; empty before its first paint.
-pub(crate) type PageArea = Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>;
-
-/// Where the page is shown. In Gx Air it can also stand beside the chat, inside the main window
-/// (app/gx_air/page_beside.rs); it is this same view there, with every option it has as a popup.
-#[derive(Clone, Default)]
-pub(crate) struct PagePlace {
-    pub(crate) beside: Option<PageArea>,
-    /// A button moves the page from one place to the other.
-    pub(crate) can_move: bool,
-}
 
 pub(crate) enum VisualPageModalCommand {
     /// Escape, the close button, or the page closing itself once its answers were sent.
@@ -310,7 +299,9 @@ pub(super) async fn fade_out_and_close(
     own_window: gpui::AnyWindowHandle,
     cx: &mut gpui::AsyncApp,
 ) {
-    let beside = modal.read_with(cx, |modal, _| modal.beside()).unwrap_or(false);
+    let beside = modal
+        .read_with(cx, |modal, _| modal.beside())
+        .unwrap_or(false);
     let wait = (!beside)
         .then(|| {
             own_window.update(cx, |_, window, cx| {
@@ -992,33 +983,6 @@ impl GpuiVisualPageModalWindow {
         &self.url
     }
 
-    pub(crate) fn beside(&self) -> bool {
-        self.place.beside.is_some()
-    }
-
-    pub(crate) fn is_hidden(&self) -> bool {
-        self.hidden
-    }
-
-    /// The page's place in its window's content: all of it, or its part of the main window.
-    fn page_area(&self, window: &Window) -> gpui::Bounds<gpui::Pixels> {
-        match &self.place.beside {
-            Some(area) => area.get(),
-            None => gpui::Bounds::new(gpui::Point::default(), window.viewport_size()),
-        }
-    }
-
-    /// The page beside the chat was painted somewhere else than before.
-    pub(crate) fn placed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hidden {
-            return;
-        }
-        if self.surface.is_none() && cef::context_initialized() {
-            self.create_surface(window, cx);
-        }
-        self.sync_page_glass(false, window, cx);
-    }
-
     pub(crate) fn title(&self) -> &str {
         &self.title
     }
@@ -1199,8 +1163,7 @@ impl GpuiVisualPageModalWindow {
         let refresh = self.source_changed || self.refreshing;
         let beside = self.beside();
         // The round buttons with their gaps and inset, and the Refresh pill at its widest.
-        let buttons =
-            if beside { 2.0 } else { 4.0 } + if self.place.can_move { 1.0 } else { 0.0 };
+        let buttons = if beside { 2.0 } else { 4.0 } + if self.place.can_move { 1.0 } else { 0.0 };
         let taken = CONTROL_INSET
             + buttons * CONTROL_SIZE
             + (buttons - 1.0) * 6.0
@@ -1267,21 +1230,7 @@ impl GpuiVisualPageModalWindow {
                 .absolute()
                 .size_full(),
             );
-        // CDXC:GxAir 2026-12-26 DECISION:
-        // User: "i would rather live pages open as a popup optionally also (user can pick the default in settings)", "also user can click 1 button near the x on the top right there to do this", and "i want it fully shared with what we have in Max". The button moves this page only; the setting (`gxAirOpenPages`) says where the next one opens. A page beside the chat covers nothing, so it has no pin and no Hide.
-        let (place_icon, place_label) = if beside {
-            (ICON_POPUP, "Show in a popup")
-        } else {
-            (ICON_BESIDE, "Show beside the chat")
-        };
-        let place = self.place.can_move.then(|| {
-            control_button("visual-page-place", place_icon, place_label, glass).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.close_more_menu(cx);
-                    (this.host)(VisualPageModalCommand::MovePlace, cx)
-                }),
-            )
-        });
+        let place = self.place_button(glass, cx);
         let (close, hide, pin, more) = (
             ringed("close", close),
             (!beside).then(|| ringed("hide", hide)),
@@ -1633,31 +1582,6 @@ fn observe_presses_elsewhere(
             }
             this.counted_press = Some(press.at);
             this.click_away(cx);
-        },
-    )
-}
-
-/// Beside the chat, a press anywhere else in the main window closes the ⋯ menu.
-fn close_more_menu_on_press_beside(
-    window: &mut Window,
-    cx: &mut Context<GpuiVisualPageModalWindow>,
-) -> Subscription {
-    let own_window = gpui::Window::window_handle(window).window_id();
-    cx.observe_global_in::<super::popup_dismissal::MainWindowPointerPress>(
-        window,
-        move |this, window, cx| {
-            let press = *cx.global::<super::popup_dismissal::MainWindowPointerPress>();
-            let on_its_button = this
-                .more_button
-                .get()
-                .is_some_and(|button| button.contains(&window.mouse_position()));
-            if press.window == own_window
-                && this.more_menu.is_some()
-                && this.snooze_popover.is_none()
-                && !on_its_button
-            {
-                this.close_more_menu(cx);
-            }
         },
     )
 }

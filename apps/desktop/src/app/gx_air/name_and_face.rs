@@ -49,7 +49,10 @@ const PREVIEW: f32 = 72.0;
 /// What the window is for.
 pub(super) enum Subject {
     /// A new project: the folder it is made in, and how many projects there are.
-    New { parent: String, projects: usize },
+    New {
+        parent: String,
+        projects: usize,
+    },
     Known(AirProject),
 }
 
@@ -209,10 +212,7 @@ impl GpuiNameAndFaceWindow {
         }
         let icon = self.request();
         cx.notify();
-        (self.host)(
-            NameAndFaceCommand::Done(NameAndFace { name, icon }),
-            cx,
-        );
+        (self.host)(NameAndFaceCommand::Done(NameAndFace { name, icon }), cx);
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,9 +319,7 @@ impl GpuiNameAndFaceWindow {
                 (
                     id,
                     icon.map_or("Icon", |icon| icon.label),
-                    icon.map(|icon| {
-                        modal_icon(icon.asset, 18.0, p.foreground).into_any_element()
-                    }),
+                    icon.map(|icon| modal_icon(icon.asset, 18.0, p.foreground).into_any_element()),
                 )
             }
             (Icon::Own, Subject::Known(project)) => (

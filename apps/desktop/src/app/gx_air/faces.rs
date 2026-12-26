@@ -158,7 +158,10 @@ fn expression(id: &str) -> &'static str {
 
 /// The chosen colour, else the one of the icon chosen in Gx Max, else one of its own.
 pub(super) fn ghost_color(project: &AirProject) -> u32 {
-    let of_icon = project.icon_tile.as_ref().and_then(|tile| tile.color.as_deref());
+    let of_icon = project
+        .icon_tile
+        .as_ref()
+        .and_then(|tile| tile.color.as_deref());
     [project.ghost_color.as_deref(), of_icon]
         .into_iter()
         .flatten()

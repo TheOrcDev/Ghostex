@@ -63,7 +63,11 @@ impl GhostexGpuiApp {
     fn render_gx_air_name_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let OpenFace { name, face, .. } = self.gx_air_open_face()?;
         let face = face.map(|face| {
-            face(workspace_background_color(), chrome_uses_light_appearance(), PILL_FACE)
+            face(
+                workspace_background_color(),
+                chrome_uses_light_appearance(),
+                PILL_FACE,
+            )
         });
         let session = self.session_details_target_session();
         let details = session.is_some_and(|session| {

@@ -46,8 +46,7 @@ pub(crate) struct AirHead {
 
 impl PartialEq for AirHead {
     fn eq(&self, other: &Self) -> bool {
-        (&self.name, &self.project, &self.face_of)
-            == (&other.name, &other.project, &other.face_of)
+        (&self.name, &self.project, &self.face_of) == (&other.name, &other.project, &other.face_of)
     }
 }
 
@@ -62,7 +61,8 @@ struct Row {
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
-type Open = Box<dyn Fn(&mut NativeChatView, Bounds<Pixels>, &mut Window, &mut Context<NativeChatView>)>;
+type Open =
+    Box<dyn Fn(&mut NativeChatView, Bounds<Pixels>, &mut Window, &mut Context<NativeChatView>)>;
 
 impl NativeChatView {
     /// `None` in Gx Max.
@@ -323,7 +323,10 @@ impl NativeChatView {
     /// About how tall the panel is, for the floating card; what does not fit scrolls.
     pub(super) fn air_details_height(&self, head: &AirHead) -> f32 {
         let list = &self.snapshot["openQuestions"];
-        let pages = list["total"].as_u64().unwrap_or(0).min(PAGES_SHOWN as u64 + 1) as usize;
+        let pages = list["total"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(PAGES_SHOWN as u64 + 1) as usize;
         let rows = self.strip_pill_ids().len()
             + usize::from(self.boosts().is_some())
             + usize::from(self.links_pill.is_some())
@@ -331,7 +334,11 @@ impl NativeChatView {
             + usize::from(self.control_panel_pill().is_some())
             + usize::from(head.project.is_some())
             + pages;
-        let face = if head.face.is_some() { FACE + 14.0 } else { 0.0 };
+        let face = if head.face.is_some() {
+            FACE + 14.0
+        } else {
+            0.0
+        };
         100.0 + face + rows as f32 * ROW_HEIGHT + if pages > 0 { 38.0 } else { 0.0 }
     }
 
@@ -396,13 +403,15 @@ impl NativeChatView {
                     .text_color(p.foreground)
                     .child(masked_string(head.name.clone())),
             )
-            .children(agent_display_name(self.snapshot["agent"].as_str()).map(|agent| {
-                div()
-                    .text_size(px(13.0 * s))
-                    .line_height(px(19.0 * s))
-                    .text_color(p.card_muted)
-                    .child(tr_args("Uses {agent}", &[("agent", &agent)]))
-            }))
+            .children(
+                agent_display_name(self.snapshot["agent"].as_str()).map(|agent| {
+                    div()
+                        .text_size(px(13.0 * s))
+                        .line_height(px(19.0 * s))
+                        .text_color(p.card_muted)
+                        .child(tr_args("Uses {agent}", &[("agent", &agent)]))
+                }),
+            )
             .child(close);
         let timers = self.armed_action_items(p, cx);
         let rename = head.project.clone().map(|project| {

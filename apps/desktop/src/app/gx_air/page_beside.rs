@@ -68,10 +68,7 @@ impl GhostexGpuiApp {
         self.gx_air.page.as_ref().map(|page| page.view.clone())
     }
 
-    pub(crate) fn gx_air_page_shown(
-        &self,
-        cx: &App,
-    ) -> Option<Entity<GpuiVisualPageModalWindow>> {
+    pub(crate) fn gx_air_page_shown(&self, cx: &App) -> Option<Entity<GpuiVisualPageModalWindow>> {
         self.gx_air_page_view()
             .filter(|view| !view.read(cx).is_hidden())
     }

@@ -69,7 +69,12 @@ impl MaxWindow {
 
 fn big_face_setting() -> BigFace {
     let settings = crate::shared_settings::shared_sidebar_settings_snapshot();
-    BigFace::read(settings.object().get("gxAirShowBig").unwrap_or(&Value::Null))
+    BigFace::read(
+        settings
+            .object()
+            .get("gxAirShowBig")
+            .unwrap_or(&Value::Null),
+    )
 }
 
 impl GxAir {

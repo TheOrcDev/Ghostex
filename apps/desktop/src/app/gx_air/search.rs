@@ -9,8 +9,8 @@ use ghostex_i18n::tr;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityInputHandler as _, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -167,7 +167,12 @@ impl GpuiAirSearchWindow {
     /// The child of the scrolled list a row is: each group has its title before its rows.
     fn child_of_row(&self, row: usize) -> usize {
         let mut before = 0;
-        for (group, rows) in self.found.iter().filter(|rows| !rows.is_empty()).enumerate() {
+        for (group, rows) in self
+            .found
+            .iter()
+            .filter(|rows| !rows.is_empty())
+            .enumerate()
+        {
             before += rows.len();
             if row < before {
                 return row + group + 1;
@@ -178,7 +183,9 @@ impl GpuiAirSearchWindow {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A word still being written in an input method keeps its keys.
-        let writing = self.input.update(cx, |input, cx| input.marked_text_range(window, cx));
+        let writing = self
+            .input
+            .update(cx, |input, cx| input.marked_text_range(window, cx));
         if event.keystroke.modifiers.modified() || writing.is_some() {
             return;
         }
@@ -404,7 +411,9 @@ impl GhostexGpuiApp {
             AIR_SEARCH_WIDTH,
             AIR_SEARCH_HEIGHT,
             move |window, cx| {
-                cx.new(|cx| GpuiAirSearchWindow::new(list, computers, big, palette, host, window, cx))
+                cx.new(|cx| {
+                    GpuiAirSearchWindow::new(list, computers, big, palette, host, window, cx)
+                })
             },
             cx,
         );
