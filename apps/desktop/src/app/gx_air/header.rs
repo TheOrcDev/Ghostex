@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use gpui_component::h_flex;
+use gpui_component::{ElementExt as _, h_flex};
 
 use super::details::OpenFace;
 use crate::GhostexGpuiApp;
@@ -82,6 +82,8 @@ impl GhostexGpuiApp {
         let solid = workspace_background_color().opacity(1.0);
         let light = chrome_uses_light_appearance();
         let backdrop = floating_glass_backdrop(radii, solid, light);
+        // The details hang under the pill where they do not fit beside the chat.
+        let place = self.session_details.button_bounds.clone();
         let wash = |strength: f32| chrome_ink().opacity(strength);
         Some(
             h_flex()
@@ -138,6 +140,7 @@ impl GhostexGpuiApp {
                         app.toggle_session_details(cx);
                     }))
                 })
+                .on_prepaint(move |painted, _, _| place.set(painted))
                 .into_any_element(),
         )
     }
