@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **What Autopilot holds back comes to your Inbox.** A step it won't allow by itself keeps its card for 30 minutes, then the agent goes on with the rest. The step stands first in your Inbox, under Urgent, whichever chat, project or computer it is from: **Allow it now**, or **Leave it out**. Before, it was refused and you had to find out yourself.
+- **Autopilot no longer trips over words.** A drawing, a post or a note that mentions payments or a login goes through. Real sign-ins, identity checks and payments still wait for you.
 - **Gx Air, a much simpler Ghostex, is here to try (beta).** Your projects and their coordinators on the left, one chat on the right. Turn it on under Settings > Extensions > Beta, then pick **Switch to Gx Air** in the ☰ menu. It is the same window with the same chats, drafts and running work, and **Switch to Gx Max** brings everything back as you left it. More of it follows.
 - **Gx Air: faces, search, details and pages beside the chat.** Give a new project a name, a color for its ghost and an icon. The small search finds your projects, chats and Live pages. Click the name above a chat for its details: the model, Autopilot, its helpers and the Live pages it made. The message box is only a plus for a photo or file, dictation and Send. A Live page opens in its floating window or beside the chat, and one button moves it between the two.
 - **Sections of a Live page have numbers.** Section headings get 1, 2, 3 and the headings under them 1.1, 1.2, so you can write "make 2.4 smaller" in the chat or in Ask for changes and the agent knows what you mean. A new version of a page keeps the numbers.
