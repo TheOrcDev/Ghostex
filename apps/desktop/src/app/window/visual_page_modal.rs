@@ -86,6 +86,8 @@ const ICON_CLOSE: &str = "titlebar/x.svg";
 const ICON_MORE: &str = "titlebar/dots.svg";
 const ICON_REFRESH: &str = "titlebar/refresh.svg";
 const ICON_HIDE: &str = "titlebar/window-minimize.svg";
+const ICON_BESIDE: &str = "titlebar/layout-sidebar-right-expand.svg";
+const ICON_POPUP: &str = "titlebar/app-window.svg";
 /// The pin pair the app's other pins use (session popup, links list, account usage).
 const ICON_PIN_OFF: &str = "titlebar/pin-outline.svg";
 const ICON_PIN_ON: &str = "titlebar/pin-filled.svg";
@@ -125,12 +127,26 @@ const RETRY_AFTER: [Duration; 4] = [
     Duration::from_secs(20),
 ];
 
+/// Where a page beside the chat was last painted, in the main window; empty before its first paint.
+pub(crate) type PageArea = Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>;
+
+/// Where the page is shown. In Gx Air it can also stand beside the chat, inside the main window
+/// (app/gx_air/page_beside.rs); it is this same view there, with every option it has as a popup.
+#[derive(Clone, Default)]
+pub(crate) struct PagePlace {
+    pub(crate) beside: Option<PageArea>,
+    /// A button moves the page from one place to the other.
+    pub(crate) can_move: bool,
+}
+
 pub(crate) enum VisualPageModalCommand {
     /// Escape, the close button, or the page closing itself once its answers were sent.
     Close,
     /// A click away or the Hide button: the window is put aside, still running
     /// (app/visual_page_hidden.rs).
     Hide,
+    /// The button that moves the page beside the chat, or back into a popup.
+    MovePlace,
     /// The Keep open pin was turned on or off: the app saves it for every page window after this
     /// one (`chatPageKeepOpen`, `keep_open`).
     KeepOpen { on: bool },
@@ -185,6 +201,7 @@ pub(crate) type VisualPageModalHost = Rc<dyn Fn(VisualPageModalCommand, &mut App
 
 pub(crate) struct GpuiVisualPageModalWindow {
     host: VisualPageModalHost,
+    place: PagePlace,
     /// Which page window this is, for the app to tell a hidden one's commands from the shown one's.
     key: u64,
     /// The chat whose card opened the page, whose pills bar shows its pill while it is hidden
@@ -293,12 +310,14 @@ pub(super) async fn fade_out_and_close(
     own_window: gpui::AnyWindowHandle,
     cx: &mut gpui::AsyncApp,
 ) {
-    let wait = own_window
-        .update(cx, |_, window, cx| {
-            crate::app::window::popup_frame::fade_out_popup_window(window, cx.reduce_motion())
+    let beside = modal.read_with(cx, |modal, _| modal.beside()).unwrap_or(false);
+    let wait = (!beside)
+        .then(|| {
+            own_window.update(cx, |_, window, cx| {
+                crate::app::window::popup_frame::fade_out_popup_window(window, cx.reduce_motion())
+            })
         })
-        .ok()
-        .flatten();
+        .and_then(|faded| faded.ok().flatten());
     if let Some(wait) = wait {
         cx.background_executor().timer(wait).await;
     }
@@ -343,6 +362,7 @@ impl GpuiVisualPageModalWindow {
         owner_chat: Option<PageOwnerChat>,
         remote: Option<GpuiRemoteGxserverRequestTarget>,
         web_runtime_ready: bool,
+        place: PagePlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -350,7 +370,11 @@ impl GpuiVisualPageModalWindow {
         let page_id_for_kept = page_id.clone();
         let remote_machine = remote.as_ref().map(|remote| remote.machine_id.clone());
         let focus_handle = cx.focus_handle();
-        focus_handle.focus(window, cx);
+        // Beside the chat, the keyboard stays with the message being written.
+        let beside = place.beside.is_some();
+        if !beside {
+            focus_handle.focus(window, cx);
+        }
         let theme = if palette.light { "light" } else { "dark" };
         let controls = controls_side_attr(super::round_close_button::close_buttons_on_left());
         let page_url = format!(
@@ -371,9 +395,14 @@ impl GpuiVisualPageModalWindow {
             cx.observe_window_bounds(window, |this, window, cx| this.keep_frame(window, cx));
         // Another app taking focus leaves the page up (CDXC:AppModal 2026-11-13 on
         // `close_app_modal_on_click_in_ghostex`); a click in Ghostex still hides it.
-        let mut click_away =
-            super::popup_dismissal::close_app_modal_on_click_in_ghostex(window, cx);
-        click_away.push(observe_presses_elsewhere(window, cx));
+        let mut click_away = if beside {
+            vec![close_more_menu_on_press_beside(window, cx)]
+        } else {
+            let mut click_away =
+                super::popup_dismissal::close_app_modal_on_click_in_ghostex(window, cx);
+            click_away.push(observe_presses_elsewhere(window, cx));
+            click_away
+        };
         click_away.extend(dismiss_page_context_menu_on_click_away(window, cx));
         // CDXC:SessionChat 2026-11-05 WHY: an app quit (`cargo xtask rebuild` relaunches the app)
         // shuts Chromium down with the page still open, so the page never sees `pagehide` and
@@ -398,6 +427,7 @@ impl GpuiVisualPageModalWindow {
         ];
         let mut modal = Self {
             host,
+            place,
             key,
             owner_chat,
             questions_left: false,
@@ -499,6 +529,11 @@ impl GpuiVisualPageModalWindow {
     /// Creates the page's browser under the header.
     fn create_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.surface.is_some() || self.error.is_some() || self.kept.holds_page() {
+            return;
+        }
+        let area = self.page_area(window);
+        if area.size.width <= px(0.0) {
+            // Beside the chat and not painted yet: `placed` makes it.
             return;
         }
         open_timing::mark("pageCreateStarted");
@@ -723,13 +758,12 @@ impl GpuiVisualPageModalWindow {
         // window's scale, instead of 1x1 (cef/shell/browser.rs `initial_frame`), and hidden until a
         // paint has placed it there (element/cef_surface.rs `show_when_placed`), so no frame from
         // before its real size or scale is ever seen: the "collapsed to the top left" flash.
-        let viewport = window.viewport_size();
         let initial_frame = (
             gpui::Bounds::new(
-                point(px(RESIZE_EDGE), px(PAGE_BAND_HEIGHT)),
+                area.origin + point(px(RESIZE_EDGE), px(PAGE_BAND_HEIGHT)),
                 size(
-                    (viewport.width - px(2.0 * RESIZE_EDGE)).max(px(1.0)),
-                    (viewport.height - px(PAGE_BAND_HEIGHT + RESIZE_EDGE)).max(px(1.0)),
+                    (area.size.width - px(2.0 * RESIZE_EDGE)).max(px(1.0)),
+                    (area.size.height - px(PAGE_BAND_HEIGHT + RESIZE_EDGE)).max(px(1.0)),
                 ),
             ),
             window.scale_factor(),
@@ -907,7 +941,7 @@ impl GpuiVisualPageModalWindow {
     /// CDXC:SessionChat 2026-11-19 WHY:
     /// User: "im not able to close the inline html that's on top of ghostex pls fix". A window hidden while it was still settling (a click away right after a drag or a minimise) was shown again by the move back: Windows' move (`set_window_frame`) shows the window it moves. The app still counted the page as hidden, so its ×, – and ⋯ were ignored (`handle_gpui_visual_page_modal_command` acts only for the shown page) and it stayed over Ghostex until a restart. A hidden window is neither kept nor moved back; only the app shows it again (`show_hidden_visual_page`).
     fn keep_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hidden {
+        if self.hidden || self.beside() {
             return;
         }
         if let Some(save) =
@@ -920,7 +954,7 @@ impl GpuiVisualPageModalWindow {
     /// A click away hides the window (CDXC:SessionChat 2026-11-11 DECISION above), unless the Keep
     /// open pin is on (`keep_open`).
     fn click_away(&mut self, cx: &mut Context<Self>) {
-        if !self.hidden && !self.keep_open && self.snooze_popover.is_none() {
+        if !self.hidden && !self.beside() && !self.keep_open && self.snooze_popover.is_none() {
             (self.host)(VisualPageModalCommand::Hide, cx);
         }
     }
@@ -956,6 +990,33 @@ impl GpuiVisualPageModalWindow {
 
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    pub(crate) fn beside(&self) -> bool {
+        self.place.beside.is_some()
+    }
+
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// The page's place in its window's content: all of it, or its part of the main window.
+    fn page_area(&self, window: &Window) -> gpui::Bounds<gpui::Pixels> {
+        match &self.place.beside {
+            Some(area) => area.get(),
+            None => gpui::Bounds::new(gpui::Point::default(), window.viewport_size()),
+        }
+    }
+
+    /// The page beside the chat was painted somewhere else than before.
+    pub(crate) fn placed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden {
+            return;
+        }
+        if self.surface.is_none() && cef::context_initialized() {
+            self.create_surface(window, cx);
+        }
+        self.sync_page_glass(false, window, cx);
     }
 
     pub(crate) fn title(&self) -> &str {
@@ -1136,10 +1197,13 @@ impl GpuiVisualPageModalWindow {
         let light = self.glass.light;
         let on_left = super::round_close_button::close_buttons_on_left();
         let refresh = self.source_changed || self.refreshing;
-        // The four round buttons with their gaps and inset, and the Refresh pill at its widest.
+        let beside = self.beside();
+        // The round buttons with their gaps and inset, and the Refresh pill at its widest.
+        let buttons =
+            if beside { 2.0 } else { 4.0 } + if self.place.can_move { 1.0 } else { 0.0 };
         let taken = CONTROL_INSET
-            + 4.0 * CONTROL_SIZE
-            + 3.0 * 6.0
+            + buttons * CONTROL_SIZE
+            + (buttons - 1.0) * 6.0
             + if refresh { REFRESH_ROOM } else { 0.0 };
         let send_bar = self.send_bar(taken, glass, window, cx);
         let focused = self.send_bar.focused_button.clone();
@@ -1203,10 +1267,25 @@ impl GpuiVisualPageModalWindow {
                 .absolute()
                 .size_full(),
             );
+        // CDXC:GxAir 2026-12-26 DECISION:
+        // User: "i would rather live pages open as a popup optionally also (user can pick the default in settings)", "also user can click 1 button near the x on the top right there to do this", and "i want it fully shared with what we have in Max". The button moves this page only; the setting (`gxAirOpenPages`) says where the next one opens. A page beside the chat covers nothing, so it has no pin and no Hide.
+        let (place_icon, place_label) = if beside {
+            (ICON_POPUP, "Show in a popup")
+        } else {
+            (ICON_BESIDE, "Show beside the chat")
+        };
+        let place = self.place.can_move.then(|| {
+            control_button("visual-page-place", place_icon, place_label, glass).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.close_more_menu(cx);
+                    (this.host)(VisualPageModalCommand::MovePlace, cx)
+                }),
+            )
+        });
         let (close, hide, pin, more) = (
             ringed("close", close),
-            ringed("hide", hide),
-            ringed("pin", pin),
+            (!beside).then(|| ringed("hide", hide)),
+            (!beside).then(|| ringed("pin", pin)),
             ringed("more", more),
         );
         let refresh = refresh.then(|| self.refresh_button(glass, cx));
@@ -1218,8 +1297,9 @@ impl GpuiVisualPageModalWindow {
                     h_flex()
                         .gap(px(6.0))
                         .child(close)
-                        .child(hide)
-                        .child(pin)
+                        .children(hide)
+                        .children(pin)
+                        .children(place)
                         .child(more)
                         .children(refresh),
                 ),
@@ -1233,8 +1313,9 @@ impl GpuiVisualPageModalWindow {
                         .gap(px(6.0))
                         .children(refresh)
                         .child(more)
-                        .child(pin)
-                        .child(hide)
+                        .children(place)
+                        .children(pin)
+                        .children(hide)
                         .child(close),
                 ),
             )
@@ -1244,6 +1325,10 @@ impl GpuiVisualPageModalWindow {
         } else {
             (send_bar, None)
         };
+        let drag_band = div().id("visual-page-drag-band").on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.close_more_menu(cx)),
+        );
         h_flex()
             .flex_shrink_0()
             .h(px(PAGE_BAND_HEIGHT))
@@ -1263,12 +1348,11 @@ impl GpuiVisualPageModalWindow {
                 band.child(div().flex_shrink_0().pl(px(CONTROL_INSET)).child(bar))
             })
             .child(
-                crate::app::render::window_drag_region::child_window_drag_region(
-                    div().id("visual-page-drag-band").on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.close_more_menu(cx)),
-                    ),
-                )
+                if beside {
+                    crate::app::render::window_drag_region::window_drag_region(drag_band)
+                } else {
+                    crate::app::render::window_drag_region::child_window_drag_region(drag_band)
+                }
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -1423,7 +1507,12 @@ impl Render for GpuiVisualPageModalWindow {
             // `QuestionStepRequested` instead).
             .on_action(cx.listener(
                 |this, action: &crate::app::hotkeys::RunConfiguredGhostexHotkey, _, cx| {
-                    if action.action_id == "openSettings" {
+                    if this.beside() {
+                        // Inside the main window every other hotkey is the app's.
+                        if !this.run_question_step(&action.action_id, cx) {
+                            cx.propagate();
+                        }
+                    } else if action.action_id == "openSettings" {
                         (this.host)(VisualPageModalCommand::OpenSettings, cx);
                     } else {
                         // The question keys step this page (question_steps.rs).
@@ -1544,6 +1633,31 @@ fn observe_presses_elsewhere(
             }
             this.counted_press = Some(press.at);
             this.click_away(cx);
+        },
+    )
+}
+
+/// Beside the chat, a press anywhere else in the main window closes the ⋯ menu.
+fn close_more_menu_on_press_beside(
+    window: &mut Window,
+    cx: &mut Context<GpuiVisualPageModalWindow>,
+) -> Subscription {
+    let own_window = gpui::Window::window_handle(window).window_id();
+    cx.observe_global_in::<super::popup_dismissal::MainWindowPointerPress>(
+        window,
+        move |this, window, cx| {
+            let press = *cx.global::<super::popup_dismissal::MainWindowPointerPress>();
+            let on_its_button = this
+                .more_button
+                .get()
+                .is_some_and(|button| button.contains(&window.mouse_position()));
+            if press.window == own_window
+                && this.more_menu.is_some()
+                && this.snooze_popover.is_none()
+                && !on_its_button
+            {
+                this.close_more_menu(cx);
+            }
         },
     )
 }

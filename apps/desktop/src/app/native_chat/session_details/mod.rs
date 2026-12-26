@@ -14,10 +14,12 @@
 //! User, of the details opening as a dropdown while Work opened pinned beside the chat: make both "behave the same way, using the Work panel's logic: shown on the right of the session, with the same width rules". The panel is the Work panel's width (380) and docks by its rule (`side_panel_fits`: the chat keeps 620 beside it), so at any width both dock or both float; opening one while the other is docked swaps them in place without a slide. Supersedes docking from the chat's 1,070px breakpoint at 292 wide. The Overview and Limits areas scroll together (the 2026-11-22 decision at `TABS` in gx-chat-core `session_details/document.rs` replaced the tabs).
 //! SEE-ALSO: apps/desktop/src/app/render/workarea_header/session_details_button.rs (the button), apps/gpui-web/src/app/web_host/header.rs (the web header's button).
 
+mod air;
 mod cards;
 mod choices;
 mod ring;
 
+pub(crate) use air::AirHead;
 pub(crate) use choices::{DISMISS_SETTLE, SessionDetailsChoices};
 pub(crate) use ring::{session_details_ring, session_details_ring_label};
 
@@ -112,6 +114,8 @@ pub(crate) struct SessionDetailsView {
     pub(super) menu_scroll: ScrollHandle,
     /// How wide the docked column was last drawn, sliding included; 0 while it is not docked.
     pub(super) dock_width: f32,
+    /// Whose chat this is, while Gx Air shows it: the panel is then Gx Air's (`air.rs`).
+    pub(super) air: Option<AirHead>,
 }
 
 impl NativeChatView {
@@ -191,7 +195,7 @@ impl NativeChatView {
     /// 2026-10-25 in gx-chat-core's extras/chat_pills.rs). False leaves the click to the pill's own
     /// menu.
     pub(super) fn show_session_details_for_tasks(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.session_details_placeable() {
+        if !self.session_details_placeable() || self.in_gx_air {
             return false;
         }
         self.host("showSessionDetails", json!({}), cx);
@@ -203,7 +207,7 @@ impl NativeChatView {
     /// 2026-11-22 in gx-chat-core's extras/chat_pills.rs). False leaves the click to the pill's
     /// own menu.
     pub(super) fn show_session_details_for_background(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.session_details_placeable() {
+        if !self.session_details_placeable() || self.in_gx_air {
             return false;
         }
         let details = &self.snapshot["sessionDetails"];
@@ -360,6 +364,8 @@ impl NativeChatView {
             self.close_pill_menu(cx);
         }
         let visible = docked || (floating && (menu_open || self.session_details.opening));
+        // Gx Air's panel has none of the core's cards.
+        let visible = visible && self.session_details.air.is_none();
         // CDXC:SessionDetails 2026-10-29 DECISION:
         // User: "please make expand/collapse here animate nicely like we did for other expand/collapse". Each card and the inner folds (Messages, all skills, finished tasks) ease like the chat's disclosures (`disclosure_motion.rs`), docked or floating. The panel opens still in the state it opens in, so the states the folds were last drawn in are forgotten once the panel is off screen and its slide has finished.
         if !visible && !frame.animating && std::mem::take(&mut self.session_details.drew) {
@@ -447,9 +453,14 @@ impl NativeChatView {
         }
         let scale = ChatAppearance::current(&self.snapshot).scale;
         let pane = f32::from(self.bounds.get().size.height) / scale;
-        let mut motions = self.disclosure_motion.borrow_mut();
-        let details = &self.snapshot["sessionDetails"];
-        let content = cards::panel_height(details, &mut |key, open| motions.open_factor(key, open));
+        let content = match &self.session_details.air {
+            Some(head) => self.air_details_height(head),
+            None => {
+                let mut motions = self.disclosure_motion.borrow_mut();
+                let details = &self.snapshot["sessionDetails"];
+                cards::panel_height(details, &mut |key, open| motions.open_factor(key, open))
+            }
+        };
         Some(content.min((pane - 56.0).max(200.0)))
     }
 
@@ -466,8 +477,7 @@ impl NativeChatView {
         // The cards sit on the popup's menu tone, not on the chat: they take the light washes they
         // take over window glass, since the chat's own solid fill draws them as black slabs.
         let p = p.clone().on_window_glass(true);
-        self.scroll_session_details_to_card(p.scale, cx);
-        let body = self.session_details_cards(&p, window, cx);
+        let body = self.session_details_body(&p, window, cx);
         Some(
             div()
                 .id("chat-session-details-menu")
@@ -494,6 +504,19 @@ impl NativeChatView {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn session_details_body(
+        &mut self,
+        p: &ChatAppearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(head) = self.session_details.air.clone() {
+            return self.render_air_details(&head, p, cx);
+        }
+        self.scroll_session_details_to_card(p.scale, cx);
+        self.session_details_cards(p, window, cx)
     }
 
     /// The docked column, or `None` while the panel is not docked.
@@ -543,8 +566,7 @@ impl NativeChatView {
             crate::app::helpers::window_glass_active_for(self.main_window),
         );
         let s = p.scale;
-        self.scroll_session_details_to_card(s, cx);
-        let body = self.session_details_cards(&p, window, cx);
+        let body = self.session_details_body(&p, window, cx);
         div()
             .id("chat-session-details-dock")
             .role(gpui::Role::Group)
