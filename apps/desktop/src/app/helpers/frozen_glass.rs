@@ -38,6 +38,12 @@ pub(crate) const POINTS_PER_PIXEL: f32 = 4.0;
 const MOST_LIGHT_ON_DARK: f32 = 0.25;
 const LEAST_LIGHT_ON_LIGHT: f32 = 0.65;
 
+/// Hey Ghostex's card holds a few large words over other apps, so it is clearer than a dialog: less
+/// of the card's own colour, and more light behind a dark one.
+const CLEAR_ALPHA_DARK: f32 = 0.46;
+const CLEAR_ALPHA_LIGHT: f32 = 0.6;
+const CLEAR_MOST_LIGHT_ON_DARK: f32 = 0.33;
+
 /// How much stronger macOS makes the colours of what it blurs.
 #[allow(dead_code)] // See `POINTS_PER_PIXEL`.
 const SATURATION: f32 = 1.8;
@@ -62,6 +68,8 @@ struct Frozen {
     light: bool,
     /// Whether the card's own window can be see-through at its corners.
     round: bool,
+    /// Clearer than a dialog ([`FrozenGlass::clear`]).
+    clear: bool,
     asked: Instant,
     picture: Mutex<Taken>,
     /// Whether the card's window is being woken for it ([`wake_for_picture`]).
@@ -78,10 +86,20 @@ enum Taken {
 #[allow(dead_code)] // Only what takes the picture makes one; a page and the previews never do.
 impl FrozenGlass {
     pub(crate) fn waiting(frame: Bounds<Pixels>, light: bool, round: bool) -> Self {
+        Self::new(frame, light, round, false)
+    }
+
+    /// The glass of a card that floats over other apps.
+    pub(crate) fn clear(frame: Bounds<Pixels>, light: bool) -> Self {
+        Self::new(frame, light, false, true)
+    }
+
+    fn new(frame: Bounds<Pixels>, light: bool, round: bool, clear: bool) -> Self {
         Self(Arc::new(Frozen {
             frame,
             light,
             round,
+            clear,
             asked: Instant::now(),
             picture: Mutex::new(Taken::Waiting),
             watched: AtomicBool::new(false),
@@ -139,7 +157,11 @@ impl Frozen {
     fn soften(&self, pixels: &image::RgbaImage, blur: f32) -> Arc<RenderImage> {
         let mut soft = image::imageops::fast_blur(pixels, (blur / POINTS_PER_PIXEL).max(0.1));
         for pixel in soft.pixels_mut() {
-            hold_back(&mut pixel.0, self.light);
+            if self.clear && !self.light {
+                dim(&mut pixel.0);
+            } else {
+                hold_back(&mut pixel.0, self.light);
+            }
         }
         Arc::new(RenderImage::new(vec![image::Frame::new(soft)]))
     }
@@ -158,6 +180,19 @@ fn hold_back(pixel: &mut [u8; 4], light: bool) {
             value.clamp(0.0, MOST_LIGHT_ON_DARK)
         };
         *channel = (held * 255.0).round() as u8;
+    }
+}
+
+/// The same for a clear card in dark mode, as a whole: held back channel by channel, every bright
+/// colour turns the same grey, and the card looks muddy instead of like glass.
+#[allow(dead_code)] // See `POINTS_PER_PIXEL`.
+fn dim(pixel: &mut [u8; 4]) {
+    let [b, g, r, _] = pixel.map(|channel| f32::from(channel) / 255.0);
+    let grey = 0.0722 * b + 0.7152 * g + 0.2126 * r;
+    let strong = [b, g, r].map(|value| (grey + (value - grey) * SATURATION).max(0.0));
+    let most = strong.into_iter().fold(CLEAR_MOST_LIGHT_ON_DARK, f32::max);
+    for (channel, value) in pixel.iter_mut().zip(strong) {
+        *channel = (value / most * CLEAR_MOST_LIGHT_ON_DARK * 255.0).round() as u8;
     }
 }
 
@@ -294,6 +329,11 @@ pub(crate) fn card_glass(
             backdrop: super::art_window_glass_backdrop(Corners::all(radius), light)
                 .map(|art| under_more_color(art, color, radius)),
         };
+    };
+    let tint = match (frozen.clear, light) {
+        (false, _) => tint,
+        (true, true) => color.opacity(CLEAR_ALPHA_LIGHT),
+        (true, false) => color.opacity(CLEAR_ALPHA_DARK),
     };
     CardGlass {
         fill: color,
