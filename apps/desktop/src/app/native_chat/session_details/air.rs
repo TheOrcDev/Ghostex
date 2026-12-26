@@ -135,14 +135,20 @@ impl NativeChatView {
             )
     }
 
-    /// The pills of Gx Max's strip as rows.
-    fn air_pill_rows(&self, p: &ChatAppearance, cx: &Context<Self>) -> Vec<AnyElement> {
-        let control = self.control_panel_pill();
+    fn air_strip_pills(&self) -> Vec<&Value> {
         let listed = self.snapshot["chatPills"].as_array();
         self.strip_pill_ids()
             .into_iter()
             .filter(|id| *id != QUALITY_PILL && *id != QUESTIONS_MENU)
             .filter_map(|id| listed?.iter().find(|pill| pill["id"] == id))
+            .collect()
+    }
+
+    /// The pills of Gx Max's strip as rows.
+    fn air_pill_rows(&self, p: &ChatAppearance, cx: &Context<Self>) -> Vec<AnyElement> {
+        let control = self.control_panel_pill();
+        self.air_strip_pills()
+            .into_iter()
             .chain(control.as_ref())
             .map(|pill| self.air_pill_row(pill, p, cx))
             .collect()
@@ -165,6 +171,8 @@ impl NativeChatView {
         let label = match id.as_str() {
             "threads" => tr("Helpers").to_string(),
             CONTROL_PANEL => tr("Control panel").to_string(),
+            // The pill says "Autopilot off"; the row says that at its end.
+            "autopilot" => tr("Autopilot").to_string(),
             // A pill that is only a mark says its word to screen readers.
             _ => Some(text(pill, "label"))
                 .filter(|label| !label.is_empty())
@@ -270,7 +278,7 @@ impl NativeChatView {
             let id = text(page, "id");
             let row = Row {
                 id: format!("page-{id}"),
-                icon: "titlebar/file-type-html.svg",
+                icon: "titlebar/file-text.svg",
                 label: masked_string(text(page, "title")),
                 detail: text(page, "age"),
                 dots: match page["status"].as_str() {
@@ -327,7 +335,7 @@ impl NativeChatView {
             .as_u64()
             .unwrap_or(0)
             .min(PAGES_SHOWN as u64 + 1) as usize;
-        let rows = self.strip_pill_ids().len()
+        let rows = self.air_strip_pills().len()
             + usize::from(self.boosts().is_some())
             + usize::from(self.links_pill.is_some())
             + usize::from(self.snapshot["sentHistory"]["enabled"] == true)

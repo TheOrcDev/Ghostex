@@ -5,8 +5,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, Hsla, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, canvas, div, px,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Styled as _, Window, canvas,
+    div, px,
 };
 use serde_json::{Value, json};
 
@@ -73,7 +73,7 @@ impl GhostexGpuiApp {
             .filter(|view| !view.read(cx).is_hidden())
     }
 
-    fn gx_air_open_chat(&self, cx: &App) -> Option<PageOwnerChat> {
+    fn gx_air_chat_on_screen(&self, cx: &App) -> Option<PageOwnerChat> {
         let session = self.session_details_target_session()?;
         let chat = self.native_chat_view_for_shell_session(session)?;
         PageOwnerChat::of_chat(&chat.read(cx).config)
@@ -93,7 +93,7 @@ impl GhostexGpuiApp {
         if !same_page(page.view.read(cx).url(), url) {
             return false;
         }
-        if place.beside.is_some() && page.owner == self.gx_air_open_chat(cx) {
+        if place.beside.is_some() && page.owner == self.gx_air_chat_on_screen(cx) {
             return true;
         }
         self.gx_air_close_page(cx);
@@ -108,7 +108,7 @@ impl GhostexGpuiApp {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<GpuiVisualPageModalWindow> + 'static,
         cx: &mut Context<Self>,
     ) {
-        let owner = owner.or_else(|| self.gx_air_open_chat(cx));
+        let owner = owner.or_else(|| self.gx_air_chat_on_screen(cx));
         // The view needs the main window, which is busy with the click that asked for the page.
         self.defer_in_main_window(cx, move |app, window, cx| {
             app.gx_air_close_page(cx);
@@ -218,7 +218,7 @@ impl GhostexGpuiApp {
         let page = self.gx_air.page.as_ref()?;
         let shown = self.gx_air.on()
             && self.takeover_page_on().is_none()
-            && page.owner == self.gx_air_open_chat(cx);
+            && page.owner == self.gx_air_chat_on_screen(cx);
         let (view, area) = (page.view.clone(), page.area.clone());
         if view.read(cx).is_hidden() == shown {
             view.update(cx, |view, cx| {

@@ -19,12 +19,15 @@ use serde_json::{Value, json};
 use super::faces::{BigFace, Face, coordinator_face};
 use crate::GhostexGpuiApp;
 use crate::app::gx_store::gx_rpc;
-use crate::app::helpers::{GpuiRemoteGxserverRequestTarget, GpuiRemoteProjectReference};
+use crate::app::helpers::GpuiRemoteProjectReference;
 use crate::app::hotkeys::RunConfiguredGhostexHotkey;
-use crate::app::model::{AIR_SEARCH_HEIGHT, AIR_SEARCH_WIDTH, GpuiAppModalKind};
+use crate::app::model::{
+    AIR_SEARCH_HEIGHT, AIR_SEARCH_WIDTH, GpuiAppModalKind, GpuiRemoteGxserverRequestTarget,
+};
 use crate::app::screenshot_mode::masked_string;
 use crate::app::window::native_modal_kit::{
-    MODAL_UI_FONT, ModalPalette, PressExt as _, hsla, modal_edge_scrollbar, modal_icon,
+    MODAL_UI_FONT, ModalCornerClose, ModalPalette, PressExt as _, hsla, modal_edge_scrollbar,
+    modal_icon,
 };
 use crate::app::window::popup_dismissal::{dismiss_on_focus_loss, observe_main_window_press};
 use crate::app::window::quick_access::chrome::quick_access_search_bar;
@@ -381,6 +384,12 @@ impl Render for GpuiAirSearchWindow {
             )
             .child(bar)
             .child(self.render_list(cx))
+    }
+}
+
+impl ModalCornerClose for GpuiAirSearchWindow {
+    fn close_from_corner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
     }
 }
 

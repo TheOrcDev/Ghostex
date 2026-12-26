@@ -47,7 +47,7 @@ impl GpuiVisualPageModalWindow {
         if self.hidden {
             return;
         }
-        if self.surface.is_none() && cef::context_initialized() {
+        if self.surface.is_none() && crate::cef::context_initialized() {
             self.create_surface(window, cx);
         }
         self.sync_page_glass(false, window, cx);
