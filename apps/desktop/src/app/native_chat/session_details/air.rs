@@ -163,6 +163,13 @@ impl NativeChatView {
         .detach();
     }
 
+    /// A menu's trigger is a row of the docked panel, which stands right of the chat's own frame.
+    pub(in crate::app::native_chat) fn air_row_menu(&self, trigger: Bounds<Pixels>) -> bool {
+        self.session_details.air.is_some()
+            && self.session_details.docked
+            && trigger.left() >= self.bounds.get().right()
+    }
+
     fn air_strip_pills(&self) -> Vec<&Value> {
         let listed = self.snapshot["chatPills"].as_array();
         self.strip_pill_ids()
