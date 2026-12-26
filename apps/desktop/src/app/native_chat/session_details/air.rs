@@ -45,11 +45,14 @@ pub(crate) struct AirHead {
     pub(crate) face: Option<Rc<dyn Fn(gpui::Hsla, bool, f32) -> AnyElement>>,
     /// What the face is drawn from, so that a change of it draws the panel again.
     pub(crate) face_of: String,
+    /// The ghost's color.
+    pub(crate) color: Option<u32>,
 }
 
 impl PartialEq for AirHead {
     fn eq(&self, other: &Self) -> bool {
-        (&self.name, &self.project, &self.face_of) == (&other.name, &other.project, &other.face_of)
+        (&self.name, &self.project, &self.face_of, self.color)
+            == (&other.name, &other.project, &other.face_of, other.color)
     }
 }
 
@@ -68,6 +71,60 @@ type Open =
     Rc<dyn Fn(&mut NativeChatView, Bounds<Pixels>, &mut Window, &mut Context<NativeChatView>)>;
 
 impl NativeChatView {
+    /// Send's place while there is nothing to send: a call about this chat.
+    pub(in crate::app::native_chat) fn air_talk_button(
+        &self,
+        p: &ChatAppearance,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let fill = match self
+            .session_details
+            .air
+            .as_ref()
+            .and_then(|head| head.color)
+        {
+            Some(color) => {
+                let ghost = gpui::Hsla::from(gpui::rgb(color));
+                ghost.alpha(1.0).blend(gpui::black().opacity(0.34))
+            }
+            None => gpui::rgb(0x3f3f46).into(),
+        };
+        div()
+            .id("gx-air-talk")
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_label(tr("Talk"))
+            .size(px(
+                crate::app::native_chat::composer_rows::BUTTON_SIZE * p.scale
+            ))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border(px(p.scale))
+            .border_color(gpui::transparent_black())
+            .bg(fill)
+            .chat_cursor_pointer()
+            .focus_visible(|button| button.border_color(p.ring))
+            .hover(move |button| button.bg(fill.blend(gpui::white().opacity(0.12))))
+            .active(move |button| button.bg(fill.blend(gpui::black().opacity(0.15))))
+            .tooltip(|window, cx| {
+                crate::app::screenshot_mode::tooltip(tr("Talk")).build(window, cx)
+            })
+            .on_click(cx.listener(|chat, _, _, cx| {
+                cx.stop_propagation();
+                chat.host("talk", json!({}), cx);
+            }))
+            .child(
+                svg()
+                    .path("titlebar/voice-wave.svg")
+                    .size(px(16.0 * p.scale))
+                    .text_color(gpui::white()),
+            )
+            .into_any_element()
+    }
+
     /// `None` in Gx Max.
     pub(crate) fn set_air_head(&mut self, head: Option<AirHead>, cx: &mut Context<Self>) {
         if self.session_details.air != head {

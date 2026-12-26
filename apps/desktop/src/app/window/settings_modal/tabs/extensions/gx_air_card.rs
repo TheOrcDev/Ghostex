@@ -5,7 +5,8 @@ use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as 
 use gpui_component::v_flex;
 use serde_json::{Value, json};
 
-use super::super::super::fields::{SettingOption, settings_segmented};
+use super::super::super::catalog::SettingOption;
+use super::super::super::fields::settings_segmented;
 use super::super::super::palette::SettingsPalette;
 use super::super::super::store::SettingsValues;
 use super::ExtensionsTab;

@@ -512,6 +512,11 @@ impl GhostexGpuiApp {
             }
             return;
         }
+        #[cfg(not(ghostex_web))]
+        if action == "talk" {
+            self.gx_air_talk(session_id, window, cx);
+            return;
+        }
         // The working card's Links pill (native_chat/links_pill.rs) opens the session's links list.
         if action == "sessionLinks" {
             if let (Some(key), Some(anchor)) = (

@@ -4,11 +4,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Hsla};
+use gpui::{AnyElement, Context, Hsla, Window};
 
-use super::faces::{Face, coordinator_face, gx_ai_face};
+use super::faces::{Face, GX_AI_COLOR, coordinator_face, ghost_color, gx_ai_face};
 use crate::GhostexGpuiApp;
 use crate::app::helpers::titlebar_project_text_color;
+use crate::app::model::agents_terminal_startup::runtime_sessions::TerminalSessionId;
 use crate::app::native_chat::session_details::AirHead;
 
 /// Draws a face on a background, in a light or dark window, at a size.
@@ -21,6 +22,7 @@ pub(super) struct OpenFace {
     face_of: String,
     /// The project this chat stands for, as its main coordinator.
     project: Option<String>,
+    color: Option<u32>,
 }
 
 impl GhostexGpuiApp {
@@ -52,6 +54,7 @@ impl GhostexGpuiApp {
                 })),
                 face_of: "gx-ai".to_string(),
                 project: None,
+                color: Some(GX_AI_COLOR),
             });
         }
         let Some(project) = project else {
@@ -60,6 +63,7 @@ impl GhostexGpuiApp {
                 face: None,
                 face_of: String::new(),
                 project: None,
+                color: None,
             });
         };
         let project = Arc::new(project.clone());
@@ -73,6 +77,7 @@ impl GhostexGpuiApp {
                     project.ghost_color, project.icon_tile, project.icon_data_url
                 ),
                 project: Some(project.group_id.clone()),
+                color: Some(ghost_color(&project)),
                 face: Some(Rc::new(move |behind, light, size| {
                     Face::of(&project).draw(big, light, behind, size)
                 })),
@@ -83,6 +88,7 @@ impl GhostexGpuiApp {
             name: title?,
             face_of: format!("{row_id}{:?}", project.ghost_color),
             project: None,
+            color: Some(ghost_color(&project)),
             face: Some(Rc::new(move |_, _, size| {
                 coordinator_face(&project, &row_id, size)
             })),
@@ -101,6 +107,7 @@ impl GhostexGpuiApp {
                     project: open.project,
                     face: open.face,
                     face_of: open.face_of,
+                    color: open.color,
                 })
             });
             let head = head.flatten();
@@ -113,6 +120,20 @@ impl GhostexGpuiApp {
                     chat.set_air_head(head, cx);
                 }
             });
+        }
+    }
+    /// The round button of an empty message box: a call about its chat, or the open call moved to
+    /// it, in the panel Gx Max's Voice Call shows.
+    pub(crate) fn gx_air_talk(
+        &mut self,
+        session: TerminalSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.workspace_terminal_session_key(session)
+            && let Some(target) = self.voice_call_target_for(key)
+        {
+            self.voice_call_about(target, window, cx);
         }
     }
 }

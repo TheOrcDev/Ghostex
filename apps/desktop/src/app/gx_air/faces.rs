@@ -30,7 +30,7 @@ pub(super) const COLORS: [(u32, &str); 8] = [
 pub(super) const COLORS_BY_ITSELF: usize = COLORS.len() - 1;
 const EXPRESSIONS: [&str; 6] = ["happy", "wink", "cheek", "specs", "eyes", "sleepy"];
 /// The ghost of the chat with Ghostex itself.
-const GX_AI_COLOR: u32 = 0x4c84ea;
+pub(super) const GX_AI_COLOR: u32 = 0x4c84ea;
 const INK: u32 = 0x161616;
 /// The small one of a face's two parts, of the big one's size.
 const BADGE: f32 = 0.55;
