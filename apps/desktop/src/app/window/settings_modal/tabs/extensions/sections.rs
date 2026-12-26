@@ -24,6 +24,7 @@ use super::data::{
     official_switch_value, official_view_scope_key, scope_projects_and_spaces, titlebar_view_order,
     view_order_items, view_scope, view_scope_description,
 };
+use super::gx_air_card::gx_air_choices;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
@@ -449,9 +450,6 @@ impl ExtensionsTab {
         } else {
             extension.description.clone()
         };
-        let gx_air = ghostex_settings_catalog::built_in_extensions::GX_AIR;
-        let extra = (enabled && extension.id == gx_air)
-            .then(|| super::gx_air_card::gx_air_choices(p, values, cx));
         let card = grid_card(
             p,
             GridCardSpec {
@@ -462,7 +460,7 @@ impl ExtensionsTab {
                 title: extension.title.clone().into(),
                 badge: extension.badge.clone().map(Into::into),
                 description: description.into(),
-                extra,
+                extra: None,
                 scope_summary: scoped
                     .then(|| self.describe_scope(&scope_key, cx))
                     .flatten(),
@@ -480,7 +478,10 @@ impl ExtensionsTab {
         let wide = if scoped {
             self.render_scope_editor_for(p, &scope_key, window, cx)
         } else {
-            None
+            let gx_air = ghostex_settings_catalog::built_in_extensions::GX_AIR;
+            (enabled && extension.id == gx_air)
+                .then(|| gx_air_choices(p, values, cx))
+                .flatten()
         };
         GridCell { card, wide }
     }
