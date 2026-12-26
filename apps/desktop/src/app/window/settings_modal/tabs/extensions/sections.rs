@@ -449,6 +449,9 @@ impl ExtensionsTab {
         } else {
             extension.description.clone()
         };
+        let gx_air = ghostex_settings_catalog::built_in_extensions::GX_AIR;
+        let extra = (enabled && extension.id == gx_air)
+            .then(|| super::gx_air_card::gx_air_choices(p, values, cx));
         let card = grid_card(
             p,
             GridCardSpec {
@@ -459,7 +462,7 @@ impl ExtensionsTab {
                 title: extension.title.clone().into(),
                 badge: extension.badge.clone().map(Into::into),
                 description: description.into(),
-                extra: None,
+                extra,
                 scope_summary: scoped
                     .then(|| self.describe_scope(&scope_key, cx))
                     .flatten(),

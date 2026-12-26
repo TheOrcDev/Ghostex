@@ -762,7 +762,7 @@ pub(crate) const SUPPLEMENTAL_ROWS: &[Supplemental] = &[
         group: None,
         section: "official",
         section_title: "Beta",
-        title: "Gx Air: show big",
+        title: "Gx Air: big picture",
         subtitle: "Each project in Gx Air has a ghost and an icon. This picks the big one, for all projects.",
         options: &[opt("The ghost", "ghost"), opt("The icon", "icon")],
         user_only: false,
