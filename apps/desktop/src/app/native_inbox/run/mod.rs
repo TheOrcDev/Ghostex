@@ -2,7 +2,7 @@
 //! start that says how much there is to an end that says what was done. gx-core `inbox_run.rs` has
 //! the rules and the decision, gx_store/inbox/run.rs keeps the run; this folder draws it: the list
 //! (list.rs), the start and the end (ends.rs), an item (item.rs) with its bar (bar.rs), and the
-//! Live page in it (live_page.rs, live_page_web.rs).
+//! Live page in it (live_page.rs, live_page_web.rs) with the ones opened ahead (pages_ahead.rs).
 
 mod bar;
 mod deck;
@@ -16,6 +16,8 @@ mod live_page;
 #[cfg(ghostex_web)]
 #[path = "live_page_web.rs"]
 mod live_page;
+#[cfg(not(ghostex_web))]
+mod pages_ahead;
 mod parts;
 mod secret;
 
@@ -392,10 +394,17 @@ impl InboxPage {
         }
         if gone && self.run_view.came.is_some() {
             self.hide_live_page(cx);
-            // What was written and not sent is there when its item is opened again.
+            // What was written and not sent is there when its item is opened again, and the next
+            // Catch up starts with the pages that are open and tries again to make a browser.
+            #[cfg(not(ghostex_web))]
+            {
+                self.run_view.live.failed = false;
+            }
             self.run_view = RunView {
                 drafts: std::mem::take(&mut self.run_view.drafts),
                 secrets_aside: std::mem::take(&mut self.run_view.secrets_aside),
+                #[cfg(not(ghostex_web))]
+                live: std::mem::take(&mut self.run_view.live),
                 ..RunView::default()
             };
         }
@@ -411,6 +420,7 @@ impl InboxPage {
     #[cfg(not(ghostex_web))]
     pub(crate) fn off_screen(&mut self, cx: &mut Context<Self>) {
         self.hide_live_page(cx);
+        self.run_view.live.ahead.close(cx);
     }
 
     /// Windows tells the window of a focus change at once, which a window being drawn can't hear.
