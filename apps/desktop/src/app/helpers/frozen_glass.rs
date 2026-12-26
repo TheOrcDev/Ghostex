@@ -43,6 +43,9 @@ const LEAST_LIGHT_ON_LIGHT: f32 = 0.65;
 const CLEAR_ALPHA_DARK: f32 = 0.46;
 const CLEAR_ALPHA_LIGHT: f32 = 0.6;
 const CLEAR_MOST_LIGHT_ON_DARK: f32 = 0.33;
+/// From how a screen is told a colour to how bright it is.
+#[allow(dead_code)] // See `POINTS_PER_PIXEL`.
+const GAMMA: f32 = 2.2;
 
 /// How much stronger macOS makes the colours of what it blurs.
 #[allow(dead_code)] // See `POINTS_PER_PIXEL`.
@@ -184,15 +187,19 @@ fn hold_back(pixel: &mut [u8; 4], light: bool) {
 }
 
 /// The same for a clear card in dark mode, as a whole: held back channel by channel, every bright
-/// colour turns the same grey, and the card looks muddy instead of like glass.
+/// colour turns the same grey, and the card looks muddy instead of like glass. How well text reads
+/// on it follows from its brightness alone, so a strong colour stays strong.
 #[allow(dead_code)] // See `POINTS_PER_PIXEL`.
 fn dim(pixel: &mut [u8; 4]) {
     let [b, g, r, _] = pixel.map(|channel| f32::from(channel) / 255.0);
     let grey = 0.0722 * b + 0.7152 * g + 0.2126 * r;
-    let strong = [b, g, r].map(|value| (grey + (value - grey) * SATURATION).max(0.0));
-    let most = strong.into_iter().fold(CLEAR_MOST_LIGHT_ON_DARK, f32::max);
+    let strong = [b, g, r].map(|value| (grey + (value - grey) * SATURATION).clamp(0.0, 1.0));
+    let [b, g, r] = strong.map(|value| value.powf(GAMMA));
+    let bright = 0.0722 * b + 0.7152 * g + 0.2126 * r;
+    let most = CLEAR_MOST_LIGHT_ON_DARK.powf(GAMMA);
+    let held = (most / bright.max(most)).powf(1.0 / GAMMA);
     for (channel, value) in pixel.iter_mut().zip(strong) {
-        *channel = (value / most * CLEAR_MOST_LIGHT_ON_DARK * 255.0).round() as u8;
+        *channel = (value * held * 255.0).round() as u8;
     }
 }
 
