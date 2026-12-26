@@ -884,6 +884,26 @@ pub(crate) fn session_marker(origin: &str, pin: Option<&ModelPin>) -> Value {
     Value::Object(marker)
 }
 
+/// The model and level a live reading (the agent's statusline or screen) names.
+pub(crate) fn live_reading(detected: &SessionChatTerminalDetection) -> Option<ModelPin> {
+    let options = detected.options.as_ref().filter(|_| detected.attempted)?;
+    live_pin(&options.selection.model, &options.selection.effort)
+}
+
+/// The model `agent`'s session was last known to run, remembered across gxserver restarts.
+pub(crate) fn last_session_model(
+    project_id: &str,
+    session_id: &str,
+    agent: &str,
+) -> Option<ModelPin> {
+    let store = store().lock().ok()?;
+    let reading = store
+        .file
+        .sessions
+        .get(&session_key(project_id, session_id))?;
+    (pin_family(agent) == Some(reading.family.as_str())).then(|| reading.pin.clone())
+}
+
 /// A live reading (the agent's statusline or screen) teaches the session's last model, and the
 /// default when the session runs the agent's own choice. Cheap when nothing changed: the session
 /// row is read only for a reading that differs from the remembered one.
@@ -1388,7 +1408,7 @@ fn opencode_config_default_model() -> Option<(String, Option<String>)> {
 
 /// The `(model, effort)` Codex's `config.toml` names, its active profile first.
 ///
-/// CDXC:AgentProviders 2026-12-24 WHY: with no pick remembered (a new install, or `config.toml` edited since the last one) a new Codex chat was launched with `--model` on the newest Sol, so the model the user set in Codex itself never ran. It is pinned rather than left out of the launch because a Native Codex start without a model also takes the newest Sol (acp/driver_codex.rs). It is the user's exact choice, so it does not follow newer versions.
+/// CDXC:AgentProviders 2026-12-24 WHY: with no pick remembered (a new install, or `config.toml` edited since the last one) a new Codex chat was launched with `--model` on the newest Sol, so the model the user set in Codex itself never ran. It is pinned rather than left out of the launch because a Native Codex start without a model also takes the newest Sol (acp/driver_codex/). It is the user's exact choice, so it does not follow newer versions.
 fn codex_config_default_model() -> Option<(String, Option<String>)> {
     if cfg!(test) {
         return None;
