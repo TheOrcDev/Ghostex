@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Allow and Deny work from the Inbox again.** In the full Inbox and on the phone, answering an agent that wanted to run a command said "Your answer didn't go through" in 14.2.0. In the chat it worked.
 - **What Autopilot holds back comes to your Inbox.** A step it won't allow by itself keeps its card for 30 minutes, then the agent goes on with the rest. The step stands first in your Inbox, under Urgent, whichever chat, project or computer it is from: **Allow it now**, or **Leave it out**. Before, it was refused and you had to find out yourself.
 - **Autopilot no longer trips over words.** A drawing, a post or a note that mentions payments or a login goes through. Real sign-ins, identity checks and payments still wait for you.
 - **Gx Air, a much simpler Ghostex, is here to try (beta).** Your projects and their coordinators on the left, one chat on the right. Turn it on under Settings > Extensions > Beta, then pick **Switch to Gx Air** in the ☰ menu. It is the same window with the same chats, drafts and running work, and **Switch to Gx Max** brings everything back as you left it. More of it follows.
@@ -36,6 +37,7 @@
 - **New session, New pane and Inbox line up in Ghostex Flow's sidebar.** Their icons and text have one size and stand under each other.
 - **Ghostex Flow has Classic's sidebar, and every project its own strip.** The lanes are gone. The sidebar is the same in both windows, with your projects, groups, menus and dragging. Click a chat to open it in its project's strip, and click a project to go back to what you had open there. Every chat is still there, with its project. Closing an island never closes its chat.
 - **Every pane in Ghostex Flow has three dots.** They also show a web page's History. To move a pane or join it as a tab, drag it by its bar. A right-click on its bar opens the same menu. The chat's own menu is still in the chat box.
+- **Swipe past many panes at once in Ghostex Flow.** A swipe to the side carries on as far as you throw it and settles softly where a pane is in view. It used to stop at the next pane every time. A short swipe still brings the next one.
 - **A pane you drag out of the window in Ghostex Flow goes back to its place** when you let go there. It used to land at the end of the strip or in the pane it was nearest to.
 - **Files, Changes, the Board and Automate in Ghostex Flow stay with the strip's project.** In a worktree's chat they show the worktree, and what you commit in Changes goes there. Commit, Push and Create PR no longer take you out of Flow.
 - **Open in default browser is a button in Ghostex Flow.** On a web page it sits right after the address. Copy address and Open in Classic are gone from the page's three dots.
