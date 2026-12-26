@@ -1325,7 +1325,10 @@ impl NativeChatView {
                 .unwrap_or_default(),
             super::keyboard::tab_queues(),
         );
-        let placeholder = self.page_box_placeholder(placeholder);
+        let placeholder = match self.in_gx_air {
+            true => ghostex_i18n::tr("Message").into(),
+            false => self.page_box_placeholder(placeholder),
+        };
         if self.input_placeholder != placeholder {
             self.input_placeholder = placeholder.into_owned();
             self.input.as_ref().unwrap().update(cx, |input, cx| {
@@ -1475,7 +1478,8 @@ impl NativeChatView {
                 self.focus_private_field(field, window, cx);
             }
         }
-        if self.focus_requested {
+        // Catch up covers the chat box, which gets the keyboard once it closes.
+        if self.focus_requested && !self.inbox_catch_up().is_object() {
             self.focus_requested = false;
             if let Some(input) = &self.input {
                 let composer = input.read(cx).focus_handle(cx);
