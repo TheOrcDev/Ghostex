@@ -18,7 +18,7 @@ use super::parts::{
     LOOK_AT_FINISHED, ROW_TEXT, at, clear_button, finished_to_see, icon_at, icon_button,
     small_button, suggestions_tile, urgent_tile,
 };
-use super::rows::text;
+use super::rows::{ages_width, text};
 use crate::app::element::count_badge;
 use crate::app::gx_store::{InboxSweep, can_sweep};
 use crate::app::helpers::floating_glass_active;
@@ -923,6 +923,23 @@ impl InboxPage {
                 project.rows().any(|row| !grouped(row))
             })
             .collect();
+        // The rows that show: neither a folded project's or group's, nor finished ones put away.
+        let open = |key: &str| !self.folded.contains(key);
+        let grouped = [(Group::Urgent, &urgent), (Group::Suggestions, &suggestions)]
+            .into_iter()
+            .filter(|(group, _)| open(group.key()))
+            .flat_map(|(_, rows)| rows.iter().map(|(_, row)| *row));
+        let own = (shown.iter())
+            .filter(|project| open(&project.key()))
+            .flat_map(|project| {
+                let finished = match self.finished.contains(&project.key()) {
+                    true => project.finished.as_slice(),
+                    false => &[],
+                };
+                project.pings.iter().chain(&project.review).chain(finished)
+            })
+            .filter(|row| urgent.is_empty() || row["urgent"] != true);
+        self.ages_width = ages_width(grouped.chain(own), cx);
         let under = !suggestions.is_empty() || foot.is_some();
         if !urgent.is_empty() {
             let line_under = !shown.is_empty() || under;
@@ -980,9 +997,14 @@ impl Render for InboxPage {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_prepaint(bounds);
         let run = self.run(cx);
+        let floating = run.clone().filter(|_| self.run_floats(cx));
+        let run = run.filter(|_| floating.is_none());
         let split = self.step_split(run.as_ref(), cx);
         self.sync_catch_up_look(window, cx);
-        if run.is_none() {
+        let card = floating
+            .as_ref()
+            .map(|run| self.render_floating_notice(run, &p, window, cx));
+        if run.is_none() && floating.is_none() {
             self.note_no_run(!split.moving(), window, cx);
         }
         let alone = (run.is_none() || split.moving()).then(|| self.render_alone(&split, &p, cx));
@@ -995,7 +1017,8 @@ impl Render for InboxPage {
             return page
                 .child(top)
                 .child(div().flex_1().min_h_0().w_full().children(alone))
-                .children(undo);
+                .children(undo)
+                .children(card);
         };
         let body = self.render_run(&shown, run.is_none(), &split, alone, &p, window, cx);
         let shown = match split.moving() {
@@ -1009,5 +1032,6 @@ impl Render for InboxPage {
             .child(top)
             .child(body)
             .children(undo)
+            .children(card)
     }
 }

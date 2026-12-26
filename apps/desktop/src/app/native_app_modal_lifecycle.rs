@@ -12,15 +12,12 @@ use crate::app::core::*;
 use crate::app::helpers::frozen_glass::*;
 use crate::app::helpers::theme_roles::*;
 use crate::app::helpers::titlebar::chrome_colors::*;
-use crate::app::helpers::titlebar::urls_and_sessions::*;
 use crate::app::helpers::window_glass::*;
 use crate::app::model::app_modal_kind::*;
 use crate::app::model::command_pane_focus_return::*;
 use crate::app::window::modal_window_frame::*;
 use crate::app::window::native_modal_kit::palette::*;
 use crate::app::window::native_modal_kit::shell::*;
-use crate::app::window::space_editor_modal::*;
-use crate::app::window::titlebar_popup_chrome::*;
 use crate::app::window::toast::*;
 use crate::gpui_platform_window_app_id;
 use crate::gpui_platform_window_icon;
@@ -434,6 +431,10 @@ impl GhostexGpuiApp {
             GpuiAppModalKind::Worktree => {
                 self.open_gpui_create_worktree_modal(open_message, cx);
             }
+            // Gx Air's own small search in place of the whole one. Every other kind of it is a
+            // question of its own (a project's history, the files) and stays what it is.
+            #[cfg(not(ghostex_web))]
+            GpuiAppModalKind::QuickAccess if self.gx_air_on() => self.open_gx_air_search(cx),
             GpuiAppModalKind::CommandPalette
             | GpuiAppModalKind::RecentProjects
             | GpuiAppModalKind::PreviousSessions

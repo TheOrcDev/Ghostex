@@ -456,6 +456,7 @@ impl NativeChatView {
             "dictate" if super::dictation::dictation_unready(cx) => "Dictate isn't ready",
             "dictate" => "Dictate",
             "attachPath" => "Attach images or files",
+            "photoOrFile" => "Photo or file",
             _ => action,
         };
         // CDXC:SessionChat 2026-09-18 SEE-ALSO: The session-note presence dot and pressed state come from the core's composer chrome (`packages/gx-chat-core/src/composer/note.rs`), ported from React's `session-chat-composer-actions.tsx` chrome.
@@ -1101,8 +1102,12 @@ impl NativeChatView {
                 .right(px((PAD + TEXT_INSET - SCROLLBAR_EDGE - 2.0) * s))
                 .child(self.expand_button(p, cx))
         });
-        let options = (!self.collab_guest() && !self.is_page_box())
-            .then(|| self.render_option_pills(&model, &effort, p, cx));
+        let options = (!self.collab_guest() && !self.is_page_box()).then(|| match self.in_gx_air {
+            // CDXC:GxAir 2026-12-26 DECISION:
+            // User: "really simple tho no pills above it", and of the menu behind the plus: "just photo or file for now". So the box has the plus, Dictate and Send, and the plus opens the picker without a menu of one row. The model and More actions are rows of the details panel (session_details/air.rs).
+            true => self.host_button("photoOrFile", "titlebar/plus.svg", p, cx),
+            false => self.render_option_pills(&model, &effort, p, cx),
+        });
         let toolbar = self.render_toolbar(p, window, cx);
         // Quiet lines about the box itself (box_notes.rs), under its text.
         let notes = self
@@ -1206,15 +1211,16 @@ impl NativeChatView {
         // CDXC:SessionChat 2026-09-18 WHY: React's inline composer had a zero-height notification section before its field, contributing one grid gap even while idle. Reserve that same gap here when nothing stacks above the box.
         // The chat's pills ride in a strip along the box's top edge, inside its border
         // (pills_strip.rs); what the box holds under it is unchanged.
-        let pills_strip = if maximized || self.collab_guest() || self.is_page_box() {
-            self.set_where_pill_shows_project(false, cx);
-            None
-        } else {
-            let strip = self.render_pills_strip(p, cx);
-            let shows = self.where_pill_project_in_strip();
-            self.set_where_pill_shows_project(shows, cx);
-            strip
-        };
+        let pills_strip =
+            if maximized || self.collab_guest() || self.is_page_box() || self.in_gx_air {
+                self.set_where_pill_shows_project(false, cx);
+                None
+            } else {
+                let strip = self.render_pills_strip(p, cx);
+                let shows = self.where_pill_project_in_strip();
+                self.set_where_pill_shows_project(shows, cx);
+                strip
+            };
         footer = footer.child(
             div()
                 .relative()
