@@ -430,6 +430,14 @@ impl InboxPage {
         crate::app::page_change_box::take_page_message(self, page, &asks, cx);
     }
 
+    /// Reload in the open item's ⋯ menu, under More.
+    pub(in crate::app::native_inbox) fn reload_live_page(&mut self, cx: &mut Context<Self>) {
+        let live = &self.run_view.live;
+        if let Some(surface) = live.surface.as_ref().filter(|_| !live.hidden) {
+            surface.update(cx, |surface, _| surface.execute_app_owned_script(RELOAD));
+        }
+    }
+
     pub(super) fn live_page_failed(&self) -> bool {
         self.run_view.live.failed
     }
@@ -494,7 +502,11 @@ impl InboxPage {
         let live = &mut self.run_view.live;
         let surface = live.surface.clone();
         match command {
-            PageFindCommand::Close => live.find.close_to_page(surface.as_ref(), window, cx),
+            // Back to the run: the page has the keyboard only after a click in it.
+            PageFindCommand::Close => {
+                live.find.close(surface.as_ref(), cx);
+                self.take_keyboard(window, cx);
+            }
             PageFindCommand::Next => {
                 live.find.navigate(true, surface.as_ref(), cx);
             }

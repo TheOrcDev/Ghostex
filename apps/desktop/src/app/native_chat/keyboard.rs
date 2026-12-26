@@ -263,12 +263,14 @@ impl NativeChatView {
             }
             return;
         }
-        // Catch up's card takes its keys (Settings > Hotkeys' Catch up rows), Enter and Escape while it shows and the chat box is empty
+        // Catch up's card takes its keys (Settings > Hotkeys' Catch up rows), Enter and Escape while it has the keyboard, or shows and the chat box is empty
         // (inbox_catch_up.rs), so typing is never taken.
-        let draft_typed = self
-            .input
-            .as_ref()
-            .is_some_and(|input| !input.read(cx).value().is_empty());
+        let catch_up_has_keys = self.catch_up_has_keys(window, cx);
+        let draft_typed = !catch_up_has_keys
+            && self
+                .input
+                .as_ref()
+                .is_some_and(|input| !input.read(cx).value().is_empty());
         // The transcript's find field and the chat's other fields keep their own typing.
         let other_field_focused = self
             .search_input
@@ -288,7 +290,23 @@ impl NativeChatView {
                 && self
                     .secret_fields()
                     .any(|input| input.focus_handle(cx).is_focused(window));
+        // A notice opened from its row has the keys, whatever waits in the chat box behind it.
+        let draft_typed = draft_typed && self.inbox_catch_up()["solo"] != true;
         if !draft_typed && !other_field_focused && self.inbox_catch_up_key_down(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        // A letter or an arrow that is none of its keys stays out of the chat, which it covers.
+        // Chords go on (Copy of the card's text), but not into the chat box
+        // (`composer_background_key`).
+        let keys = &event.keystroke;
+        let modifiers = keys.modifiers;
+        let plain = !modifiers.platform && !modifiers.control && !modifiers.alt;
+        if self.catch_up_keeps_keys(window, cx)
+            && (super::edit_shortcuts::typed_text(keys).is_some()
+                || plain && !matches!(keys.key.as_str(), "enter" | "escape" | "tab"))
+        {
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -484,6 +502,21 @@ impl NativeChatView {
                 window.prevent_default();
                 return;
             }
+        }
+        // A thread's approval on screen here answers to its rows' numbers (relayed_answers.rs).
+        if !key.modifiers.platform
+            && !key.modifiers.control
+            && !key.modifiers.alt
+            && let Ok(digit @ 1..=9) = key.key.parse::<usize>()
+            && this.number_keys_answer(window, cx)
+            && let Some(answer) = this.relayed_key_answer(digit)
+        {
+            if !event.is_held {
+                this.invoke(answer, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
         }
         if (this.input.is_none() || this.input_needs_sync) && this.maximized_window.is_none() {
             this.ensure_input(window, cx);
@@ -910,7 +943,7 @@ impl NativeChatView {
             cx.notify();
             return false;
         }
-        let limit = super::work_cards::dock_limit(dock, &rows);
+        let limit = super::work_cards::dock_limit(dock);
         let visible_count = if self.expanded.contains("dock-rows:all") {
             rows.len()
         } else {
@@ -951,7 +984,7 @@ impl NativeChatView {
         // The rows as drawn, held in place while the pointer is over the list (inbox_hold.rs).
         let rows = self.inbox_rows_shown().0;
         let dock = &self.snapshot["workDock"];
-        let limit = super::work_cards::dock_limit(dock, &rows);
+        let limit = super::work_cards::dock_limit(dock);
         let visible_count = if self.expanded.contains("dock-rows:all") {
             rows.len()
         } else {
@@ -973,11 +1006,8 @@ impl NativeChatView {
         }
         let row = &rows[index];
         if action_id == "inboxOpenItem" {
-            if self.focus_secret_row(row, window, cx) {
-                return true;
-            }
             let key = row["key"].as_str().unwrap_or_default().to_string();
-            if row["open"].is_object() {
+            if row["open"].is_object() && !row["notice"].is_object() {
                 self.open_work_target(row["open"].clone(), window, cx);
             } else if row["settled"] != true && !key.is_empty() {
                 self.open_dock_ask_modal(&key, window, cx);

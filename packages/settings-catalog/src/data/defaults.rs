@@ -800,6 +800,11 @@ pub const DEFAULT_GHOSTEX_SETTINGS: &[(&str, J)] = &[
     ("dictateMicrophone", J::Str("")),
     ("dictateInsertSpacing", J::Bool(true)),
     ("heyGhostexEnabled", J::Bool(false)),
+    ("heyGhostexShortcutOn", J::Bool(false)),
+    (
+        "heyGhostexShortcut",
+        J::Str(crate::help::HEY_GHOSTEX_SHORTCUT),
+    ),
     // Read aloud's Voice (empty is the system voice) and Speed, on Settings > Chat. Auto-read has no
     // saved value: CDXC:VoiceMode 2026-10-21 DECISION in packages/gx-chat-core/src/read_aloud/events.rs.
     ("readAloudVoice", J::Str("")),
@@ -1010,6 +1015,9 @@ pub const DEFAULT_GHOSTEX_SETTINGS: &[(&str, J)] = &[
     ("terminalShadersEnabled", J::Bool(false)),
     // Ghostex Flow and its two rail buttons (macOS).
     ("islandsEnabled", J::Bool(false)),
+    ("gxAirEnabled", J::Bool(false)),
+    ("gxAirShowBig", J::Str("ghost")),
+    ("gxAirOpenPages", J::Str("popup")),
     // CDXC:PlatformSupport 2026-09-14 DECISION: User: make PowerShell the default Windows environment.
     ("windowsTerminalBackend", J::Str("powershell")),
     ("windowsWslDistribution", J::Str("")),
