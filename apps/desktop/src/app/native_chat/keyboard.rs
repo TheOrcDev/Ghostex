@@ -90,7 +90,8 @@ pub(super) fn register(cx: &mut gpui::App) {
     cx.bind_keys(document_selections);
     let send = primary_chord("enter");
     let select_line = primary_chord("l");
-    let delete_line = primary_chord("shift-k");
+    // Delete Line on a Mac, delete to the end of the line on Windows and Linux.
+    let shift_k = primary_chord("shift-k");
     let composer_keys: Vec<_> = [
         ("enter", "enter"),
         ("shift-enter", "enter"),
@@ -105,21 +106,23 @@ pub(super) fn register(cx: &mut gpui::App) {
         ("alt-up", "up"),
         ("down", "down"),
         ("shift-down", "down"),
-        // Line commands (`composer_line_command` in `edit_shortcuts.rs`).
+        // Line commands (`composer_line_command` in `edit_shortcuts.rs`); Ctrl+Shift+K is a
+        // `composer_terminal_chord` there.
         ("alt-down", "down"),
         ("alt-shift-up", "up"),
         ("alt-shift-down", "down"),
         (select_line.as_str(), "l"),
-        (delete_line.as_str(), "k"),
+        (shift_k.as_str(), "k"),
         ("tab", "tab"),
         ("shift-tab", "tab"),
         ("escape", "escape"),
-        // CDXC:SessionChat 2026-09-18 SEE-ALSO: The terminal chords the composer answers itself, matching `sessionChatTerminalShortcut`; `edit_shortcuts.rs` keeps the kill buffer.
+        // CDXC:SessionChat 2026-09-18 SEE-ALSO: The terminal chords the composer answers itself (`composer_terminal_chord`), matching `sessionChatTerminalShortcut`; `edit_shortcuts.rs` keeps the kill buffer.
         ("ctrl-u", "u"),
-        ("ctrl-k", "k"),
         ("ctrl-y", "y"),
     ]
     .into_iter()
+    // Elsewhere Ctrl+K must stay unbound here: this context would win over the app-wide Search key.
+    .chain(chat_mac_keys().then_some(("ctrl-k", "k")))
     .map(|(binding, key)| {
         crate::app::hotkeys::gpui_runtime_key_binding(
             binding,
@@ -164,6 +167,16 @@ pub(super) trait ComposerInputActions: gpui::InteractiveElement + Sized {
 impl<T: gpui::InteractiveElement> ComposerInputActions for T {}
 
 impl NativeChatView {
+    /// Whether 1 to 9 answer the question on screen now, so whether its rows show their numbers. Any
+    /// field of the chat keeps them: a digit typed in the find bar is part of the search.
+    ///
+    /// CDXC:SessionChat 2026-12-25 DECISION:
+    /// User: "Show the numbers only when they work. No number stands there while the box has the keyboard. Nothing can be answered by accident." The question card and a terminal question's numbered rows share it; the place of the number stays free, so no row moves when it comes back.
+    pub(super) fn number_keys_answer(&self, window: &Window, cx: &gpui::App) -> bool {
+        // While a secret request waits, a digit goes to its private field (`secret_card_key`).
+        !self.secret_request_open() && !self.chat_text_field_focused(window, cx)
+    }
+
     pub(super) fn composer_bound_key(
         &mut self,
         key: &str,
@@ -229,6 +242,12 @@ impl NativeChatView {
             window.prevent_default();
             return;
         }
+        // Send's popup takes the arrows, Enter and Escape while it is open (send_popup.rs).
+        if self.send_popup_key_down(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         // The Work panel's Topic field owns Escape while it has focus: it cancels the rewrite.
         if self.work_topic_key_down(event, window, cx) {
             cx.stop_propagation();
@@ -244,12 +263,14 @@ impl NativeChatView {
             }
             return;
         }
-        // Catch up's card takes its keys (Settings > Hotkeys' Catch up rows), Enter and Escape while it shows and the chat box is empty
+        // Catch up's card takes its keys (Settings > Hotkeys' Catch up rows), Enter and Escape while it has the keyboard, or shows and the chat box is empty
         // (inbox_catch_up.rs), so typing is never taken.
-        let draft_typed = self
-            .input
-            .as_ref()
-            .is_some_and(|input| !input.read(cx).value().is_empty());
+        let catch_up_has_keys = self.catch_up_has_keys(window, cx);
+        let draft_typed = !catch_up_has_keys
+            && self
+                .input
+                .as_ref()
+                .is_some_and(|input| !input.read(cx).value().is_empty());
         // The transcript's find field and the chat's other fields keep their own typing.
         let other_field_focused = self
             .search_input
@@ -263,8 +284,29 @@ impl NativeChatView {
                 .chain(self.note_input.iter())
                 .chain(self.form_inputs.values().map(|entry| &entry.input))
                 .chain(self.board.topic_edit.iter().map(|(input, _)| input))
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            // Everything but Escape typed in a private field is the secret's.
+            || event.keystroke.key != "escape"
+                && self
+                    .secret_fields()
+                    .any(|input| input.focus_handle(cx).is_focused(window));
+        // A notice opened from its row has the keys, whatever waits in the chat box behind it.
+        let draft_typed = draft_typed && self.inbox_catch_up()["solo"] != true;
         if !draft_typed && !other_field_focused && self.inbox_catch_up_key_down(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        // A letter or an arrow that is none of its keys stays out of the chat, which it covers.
+        // Chords go on (Copy of the card's text), but not into the chat box
+        // (`composer_background_key`).
+        let keys = &event.keystroke;
+        let modifiers = keys.modifiers;
+        let plain = !modifiers.platform && !modifiers.control && !modifiers.alt;
+        if self.catch_up_keeps_keys(window, cx)
+            && (super::edit_shortcuts::typed_text(keys).is_some()
+                || plain && !matches!(keys.key.as_str(), "enter" | "escape" | "tab"))
+        {
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -414,23 +456,22 @@ impl NativeChatView {
         if this.snapshot["questionCard"]["visible"] == true
             && this.snapshot["prompt"]["kind"] == "question"
         {
-            let editing = this
-                .input
-                .iter()
-                .chain(this.answer_input.iter().map(|(_, input)| input))
-                .chain(this.async_answer_input.iter().map(|(_, input)| input))
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+            let editing = !this.number_keys_answer(window, cx);
             let collapsed = this
                 .collapsed
                 .contains(&format!("question:{}", this.snapshot["prompt"]));
             if !editing
                 && !collapsed
+                && !event.is_held
                 && !key.modifiers.platform
                 && !key.modifiers.control
                 && !key.modifiers.alt
                 && let Ok(digit @ 1..=9) = key.key.parse::<usize>()
             {
-                this.invoke(json!({"type":"questionOption","index":digit - 1}), cx);
+                this.invoke(
+                    json!({"type":"questionOption","index":digit - 1,"keyed":true}),
+                    cx,
+                );
                 cx.stop_propagation();
                 window.prevent_default();
             }
@@ -448,24 +489,34 @@ impl NativeChatView {
             && !key.modifiers.alt
             && let Ok(digit @ 1..=9) = key.key.parse::<u64>()
         {
-            let editing = this
-                .input
-                .iter()
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
-                || this
-                    .terminal_dialog_input
-                    .as_ref()
-                    .is_some_and(|input| input.field.focus_handle(cx).is_focused(window));
+            let editing = !this.number_keys_answer(window, cx);
             let answer = this.snapshot["terminalNotice"]["choices"]
                 .as_array()
                 .and_then(|choices| choices.iter().find(|choice| choice["number"] == digit))
                 .map(|choice| choice["answer"].clone());
             if !editing && let Some(answer) = answer {
-                this.invoke(json!({"type":"answer","answer":answer}), cx);
+                if !event.is_held {
+                    this.invoke(json!({"type":"answer","answer":answer}), cx);
+                }
                 cx.stop_propagation();
                 window.prevent_default();
                 return;
             }
+        }
+        // A thread's approval on screen here answers to its rows' numbers (relayed_answers.rs).
+        if !key.modifiers.platform
+            && !key.modifiers.control
+            && !key.modifiers.alt
+            && let Ok(digit @ 1..=9) = key.key.parse::<usize>()
+            && this.number_keys_answer(window, cx)
+            && let Some(answer) = this.relayed_key_answer(digit)
+        {
+            if !event.is_held {
+                this.invoke(answer, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
         }
         if (this.input.is_none() || this.input_needs_sync) && this.maximized_window.is_none() {
             this.ensure_input(window, cx);
@@ -517,19 +568,7 @@ impl NativeChatView {
             window.prevent_default();
             return;
         }
-        let terminal_chord = match key.key.as_str() {
-            "u" => Some("killLineLeft"),
-            "k" => Some("killLineRight"),
-            "y" => Some("yank"),
-            _ => None,
-        }
-        .filter(|_| {
-            key.modifiers.control
-                && !key.modifiers.shift
-                && !key.modifiers.alt
-                && !key.modifiers.platform
-        });
-        if let Some(command) = terminal_chord {
+        if let Some(command) = super::edit_shortcuts::composer_terminal_chord(key) {
             this.composer_terminal_edit(command, cx);
             cx.stop_propagation();
             window.prevent_default();
@@ -610,7 +649,20 @@ impl NativeChatView {
         let card_up = this.snapshot["noticeVisible"] == true
             || (this.snapshot["questionCard"]["visible"] == true
                 && this.snapshot["prompt"]["kind"] == "approval");
-        if secondary && card_up && (event.is_held || this.unsend_on_escape(cx)) {
+        // What is open over the chat box, and a recording, close first too, as they do with no card up: Escape meant for them denied the approval.
+        if secondary
+            && card_up
+            && (event.is_held
+                || this.dismiss_compact_prompt(cx)
+                || this.cancel_dictation(cx)
+                || this.unsend_on_escape(cx))
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if secondary && card_up && this.maximized_window.is_some() {
+            this.close_maximized(cx);
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -749,10 +801,6 @@ impl NativeChatView {
             && tab_queues()
         {
             this.send(true, window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-        } else if key.key == "escape" && !key.modifiers.shift && this.close_send_popup(cx) {
-            // Escape closes Send's popup (send_popup.rs) before it would interrupt the agent.
             cx.stop_propagation();
             window.prevent_default();
         } else if key.key == "escape" && !key.modifiers.shift && this.dismiss_compact_prompt(cx) {
@@ -895,7 +943,7 @@ impl NativeChatView {
             cx.notify();
             return false;
         }
-        let limit = dock["limit"].as_u64().unwrap_or(4) as usize;
+        let limit = super::work_cards::dock_limit(dock);
         let visible_count = if self.expanded.contains("dock-rows:all") {
             rows.len()
         } else {
@@ -936,7 +984,7 @@ impl NativeChatView {
         // The rows as drawn, held in place while the pointer is over the list (inbox_hold.rs).
         let rows = self.inbox_rows_shown().0;
         let dock = &self.snapshot["workDock"];
-        let limit = dock["limit"].as_u64().unwrap_or(4) as usize;
+        let limit = super::work_cards::dock_limit(dock);
         let visible_count = if self.expanded.contains("dock-rows:all") {
             rows.len()
         } else {
@@ -959,7 +1007,7 @@ impl NativeChatView {
         let row = &rows[index];
         if action_id == "inboxOpenItem" {
             let key = row["key"].as_str().unwrap_or_default().to_string();
-            if row["open"].is_object() {
+            if row["open"].is_object() && !row["notice"].is_object() {
                 self.open_work_target(row["open"].clone(), window, cx);
             } else if row["settled"] != true && !key.is_empty() {
                 self.open_dock_ask_modal(&key, window, cx);
@@ -979,8 +1027,8 @@ impl NativeChatView {
             return true;
         }
         if action_id == "inboxMarkRead" {
-            // Only a row whose own clear answer is Seen: a to-do's Not needed or an ask's Dismiss
-            // never goes on a key meant for reading.
+            // Only a row whose own clear answer is Seen: an ask's or a to-do's Dismiss never
+            // goes on a key meant for reading.
             if row["dismiss"].is_object() && row["dismissLabel"].as_str() == Some("Seen") {
                 self.invoke(row["dismiss"].clone(), cx);
             }
@@ -1017,7 +1065,7 @@ pub(super) fn is_question_step_keystroke(keystroke: &gpui::Keystroke) -> bool {
 
 /// Whether `keystroke` matches the user's configured chord for `action_id` in Settings > Hotkeys
 /// (including single keys like `up`, `down`, `enter`, `e`, `s`).
-pub(super) fn matches_configured_inbox_hotkey(
+pub(crate) fn matches_configured_inbox_hotkey(
     action_id: &str,
     keystroke: &gpui::Keystroke,
 ) -> bool {

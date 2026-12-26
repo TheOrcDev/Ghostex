@@ -30,9 +30,14 @@ use crate::wire::RpcOutcome;
 /// same inputs always produce the same ids and a late answer to a retired read cannot reach
 /// another family.
 pub fn settle(state: &mut ChatState, event: &Event, context: &ChatContext) -> Vec<Effect> {
-    // Catch up's held answers allocate ids of their own, so they go before the ones below.
+    // Catch up's held answers and Dismiss all allocate ids of their own, so they go before the ones
+    // below.
     let mut effects = match event {
-        Event::Tick => crate::extras::inbox_catch_up::held::tick(state, context),
+        Event::Tick => {
+            let mut sent = crate::extras::inbox_catch_up::held::tick(state, context);
+            sent.extend(crate::extras::inbox_dismiss_all::tick(state, context));
+            sent
+        }
         Event::RpcSettled {
             request_id,
             outcome,
@@ -125,6 +130,7 @@ fn settle_with_ids(
                 answer.clone(),
                 next_request_id(),
             ) {
+                crate::extras::coordinator_board::draw_answers(state, context);
                 effects.extend(more);
             } else if let Some(more) =
                 crate::extras::autopilot::settle_toggle(state, *request_id, answer.clone())
@@ -197,7 +203,10 @@ fn settle_with_ids(
             } else if crate::extras::secret_requests::settle(state, *request_id, answer.clone()) {
             } else if crate::extras::composer_cards::settle_rpc(state, *request_id, answer.clone())
             {
-            } else if crate::extras::relayed_approvals::settle(state, *request_id, answer.clone()) {
+            } else if let Some(more) =
+                crate::extras::relayed_approvals::settle(state, *request_id, answer.clone())
+            {
+                effects.extend(more);
             } else if let Some(more) =
                 settle_terminal_tail_rpc(state, *request_id, answer, context.now_ms)
             {

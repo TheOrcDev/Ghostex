@@ -1,5 +1,5 @@
 //! What the transcript says: whether it starts with the name, whether it ended with "over" or
-//! "cancel", and where the circles go in it. The app (live words) and gxserver (the check of the
+//! "cancel", and where the drawings go in it. The app (live words) and gxserver (the check of the
 //! name) use the same rules.
 
 /// A word of `text`: its letters in lower case, and where it lies.
@@ -179,7 +179,8 @@ pub fn ending(text: &str) -> Ending<'_> {
 /// [`ending`], where `alone` tells that the last word was said on its own, after a pause.
 pub fn ending_with(text: &str, alone: bool) -> Ending<'_> {
     let words = words(text);
-    let Some(last) = words.last() else {
+    let end = words.len() - after_over(&words);
+    let Some(last) = words[..end].last() else {
         return Ending::Open;
     };
     let before = text[..last.start].trim_end();
@@ -196,7 +197,133 @@ pub fn ending_with(text: &str, alone: bool) -> Ending<'_> {
     }
 }
 
-/// How many words `text` has: a circle remembers this many words had been said when it was drawn.
+/// `text` without a sentence that only says to send it to `target` ("Send this to Ghostex PM."): the
+/// chat that gets it doesn't need to read that. Its last sentence, and with `lead` its first one. In
+/// doubt it stays, and so does a text that is nothing else.
+pub fn without_address<'a>(text: &'a str, target: &Target, lead: bool) -> &'a str {
+    const ENDS: [char; 5] = ['.', '!', '?', '\u{2026}', '\n'];
+    let text = text.trim();
+    let body = text.trim_end_matches(ENDS);
+    if let Some(end) = body.rfind(ENDS) {
+        let last = body[end..].trim_start_matches(ENDS);
+        if only_addresses(last, target) {
+            return body[..body.len() - last.len()].trim();
+        }
+    }
+    if let Some(end) = body.find(ENDS).filter(|_| lead) {
+        let rest = text[end..].trim_start_matches(ENDS).trim_start();
+        if !rest.is_empty() && only_addresses(&body[..end], target) {
+            return rest;
+        }
+    }
+    text
+}
+
+/// "Please send this to the …", and then `target`'s name and nothing more.
+fn only_addresses(sentence: &str, target: &Target) -> bool {
+    const FIRST: [&str; 8] = ["please", "so", "and", "ok", "okay", "uh", "um", "just"];
+    const BETWEEN: [&str; 6] = ["the", "uh", "um", "please", "thanks", "now"];
+    let said: Vec<String> = heard(sentence, false)
+        .into_iter()
+        .map(|word| word.letters)
+        .collect();
+    let mut said = said
+        .iter()
+        .map(String::as_str)
+        .skip_while(|word| FIRST.contains(word))
+        .peekable();
+    if !matches!(said.next(), Some("send" | "sent" | "forward")) {
+        return false;
+    }
+    if matches!(said.peek(), Some(&("this" | "it" | "that" | "these"))) {
+        said.next();
+    }
+    if said.next() != Some("to") {
+        return false;
+    }
+    let name: Vec<&str> = said.filter(|word| !BETWEEN.contains(word)).collect();
+    let core = |words: &[&str]| -> String {
+        let core = words.iter().filter(|word| !FILLER.contains(word));
+        core.copied().collect()
+    };
+    let same = |said: &str, name: &str| {
+        let (heard, sounded) = (sounds(said), sounds(name));
+        !said.is_empty()
+            && (said == name
+                || sounded.len() >= LEAST_SOUNDS
+                    && distance(&heard, &sounded) <= usize::from(sounded.len() > 6))
+    };
+    let whole = name.concat();
+    let led = format!("{} pm", target.project);
+    let mut names = [&target.title, &target.project, &led]
+        .into_iter()
+        .chain(&target.workers);
+    names.any(|title| {
+        let title = letters(title);
+        let title: Vec<&str> = title.iter().map(String::as_str).collect();
+        same(&whole, &title.concat()) || same(&core(&name), &core(&title))
+    })
+}
+
+/// Whether `text` says yes to the chat that is picked, and nothing else.
+///
+/// CDXC:HeyGhostex 2026-12-26 DECISION: User: "if I see it's the correct one, I just say send it and it will send it to the correct one automatically".
+pub fn goes_ahead(text: &str) -> bool {
+    // Hex writes "send it" as "sent it" now and then.
+    const YES: [&str; 7] = ["send", "sent", "over", "yes", "yeah", "ok", "okay"];
+    const WITH: [&str; 7] = ["it", "that", "this", "now", "please", "there", "go"];
+    let said = words(text);
+    said.iter().any(|word| YES.contains(&word.letters.as_str()))
+        && said.iter().all(|word| {
+            let word = word.letters.as_str();
+            YES.contains(&word) || WITH.contains(&word)
+        })
+}
+
+/// Whether `text` says that the chat the message is about to go to is the wrong one, and nothing else.
+pub fn wants_change(text: &str) -> bool {
+    const NO: [&str; 6] = ["change", "wrong", "no", "stop", "wait", "undo"];
+    const WITH: [&str; 8] = [
+        "it", "that", "the", "one", "chat", "thats", "this", "please",
+    ];
+    let said = words(text);
+    said.iter().any(|word| NO.contains(&word.letters.as_str()))
+        && said.iter().all(|word| {
+            let word = word.letters.as_str();
+            NO.contains(&word) || WITH.contains(&word)
+        })
+}
+
+/// How many words at the end say "send it" to what "over" ended: "…over. Send it."
+fn after_over(words: &[Word]) -> usize {
+    let over = words.iter().rposition(|word| word.letters == "over");
+    let Some(over) = over else {
+        return 0;
+    };
+    let said: Vec<&str> = words[over + 1..]
+        .iter()
+        .map(|word| word.letters.as_str())
+        .collect();
+    let yes = matches!(
+        said.as_slice(),
+        ["send"]
+            | ["send" | "sent", "it"]
+            | ["send" | "sent", "it", "now"]
+            | ["yes", "send" | "sent", "it"]
+    );
+    if yes {
+        said.len()
+    } else {
+        0
+    }
+}
+
+/// "Over", and then "send it": the user read where it goes and doesn't want to wait.
+pub fn over_and_send(text: &str) -> bool {
+    after_over(&words(text)) > 0
+}
+
+/// How many words `text` has: a drawing remembers this many words had been said when it was drawn.
 pub fn count(text: &str) -> usize {
     words(text).len()
 }
@@ -246,9 +373,9 @@ pub fn sentence(text: &str) -> String {
     }
 }
 
-/// `text` with each circle's `[Image #n]` after the word it was drawn at. `circles` are
-/// `(number, words said before it)`.
-pub fn with_circles(text: &str, circles: &[(u32, usize)]) -> String {
+/// `text` with each of `pieces` after the word it belongs to: `(piece, words said before it)`, in the
+/// order they were drawn.
+pub fn with_pieces(text: &str, pieces: &[(String, usize)]) -> String {
     // After the full stop or comma behind the word.
     let ends: Vec<usize> = words(text)
         .iter()
@@ -257,20 +384,22 @@ pub fn with_circles(text: &str, circles: &[(u32, usize)]) -> String {
             word.end + rest.find(char::is_whitespace).unwrap_or(rest.len())
         })
         .collect();
-    let mut out = String::with_capacity(text.len() + circles.len() * 12);
+    let mut out = String::with_capacity(text.len() + pieces.len() * 12);
     let mut from = 0;
-    let mut circles = circles.to_vec();
-    circles.sort_by_key(|(number, after)| (*after, *number));
-    for (number, after) in circles {
+    let mut pieces: Vec<&(String, usize)> = pieces.iter().collect();
+    pieces.sort_by_key(|(_, after)| *after);
+    for (piece, after) in pieces {
         let at = match after {
             0 => 0,
             after => ends.get(after - 1).copied().unwrap_or(text.len()),
         };
+        // One can end inside what was said last.
+        let at = at.max(from);
         out.push_str(&text[from..at]);
         if !out.is_empty() {
             out.push(' ');
         }
-        out.push_str(&format!("[Image #{number}]"));
+        out.push_str(piece);
         if at == 0 && !text.is_empty() {
             out.push(' ');
         }
@@ -280,16 +409,153 @@ pub fn with_circles(text: &str, circles: &[(u32, usize)]) -> String {
     out.trim().to_string()
 }
 
-/// A coordinator the words can go to.
+/// `text` without `piece`, and without the space before it.
+pub fn without_piece(text: &str, piece: &str) -> String {
+    match text.find(piece) {
+        Some(at) => {
+            let before = text[..at].trim_end_matches(' ');
+            let after = &text[at + piece.len()..];
+            let after = if before.is_empty() {
+                after.trim_start_matches(' ')
+            } else {
+                after
+            };
+            format!("{before}{after}")
+        }
+        None => text.to_string(),
+    }
+}
+
+/// Where something with this number was drawn, in the words while the user still talks or types.
+pub fn mark_piece(number: u32) -> String {
+    format!("[{number}]")
+}
+
+/// The same for the area the picture at `index` shows.
+pub fn area_piece(index: usize) -> String {
+    format!("[area{index}]")
+}
+
+/// `text`, with the pieces above, as an agent reads it. `pictures` has the numbers drawn on each
+/// picture. The first thing said about a picture names it, `[Image #1]`, and every number is
+/// `(mark 2)`, as it is on the picture. A picture nothing was said about comes last.
+pub fn name_pictures(text: &str, pictures: &[Vec<u32>]) -> String {
+    let mut pieces: Vec<(usize, usize, String, Option<u32>)> = Vec::new();
+    let mut silent = String::new();
+    for (index, marks) in pictures.iter().enumerate() {
+        let marks = marks.iter().map(|mark| (mark_piece(*mark), Some(*mark)));
+        let all = std::iter::once((area_piece(index), None)).chain(marks);
+        let found = pieces.len();
+        pieces
+            .extend(all.filter_map(|(piece, mark)| Some((text.find(&piece)?, index, piece, mark))));
+        if pieces.len() == found {
+            silent.push_str(&format!(" [Image #{}]", index + 1));
+        }
+    }
+    pieces.sort();
+    let mut text = text.to_string();
+    let mut named = vec![false; pictures.len()];
+    let mut last = None;
+    for (_, index, piece, mark) in pieces {
+        let image = format!("[Image #{}]", index + 1);
+        // A number belongs to the picture named last before it.
+        let name = match mark {
+            Some(mark) if last == Some(index) => format!("(mark {mark})"),
+            Some(mark) => format!("{image} (mark {mark})"),
+            None if named[index] => String::new(),
+            None => image,
+        };
+        if name.is_empty() {
+            text = without_piece(&text, &piece);
+            continue;
+        }
+        text = text.replacen(&piece, &name, 1);
+        named[index] = true;
+        last = Some(index);
+    }
+    format!("{text}{silent}").trim().to_string()
+}
+
+/// A part of the words as the card shows them, from either form.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Word(String),
+    Mark(u32),
+    /// A picture of an area without a number.
+    Picture,
+}
+
+/// The parts of one line, and which marks are on which picture (`[Image #n]`).
+pub fn parts(line: &str) -> Vec<Part> {
+    read_parts(line).0
+}
+
+pub fn marks_on_pictures(text: &str) -> Vec<(u32, Vec<u32>)> {
+    read_parts(text).1
+}
+
+fn read_parts(line: &str) -> (Vec<Part>, Vec<(u32, Vec<u32>)>) {
+    fn number<'a>(word: &'a str, open: &str, close: char) -> Option<(u32, &'a str)> {
+        let (number, rest) = word.strip_prefix(open)?.split_once(close)?;
+        Some((number.parse().ok()?, rest))
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (mut parts, mut pictures) = (Vec::new(), Vec::<(u32, Vec<u32>)>::new());
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        let mut rest = "";
+        let image = number(next, "#", ']').filter(|_| *word == "[Image");
+        let mark = number(next, "", ')').filter(|_| *word == "(mark");
+        if let Some((image, more)) = image {
+            at += 1;
+            rest = more;
+            pictures.push((image, Vec::new()));
+            // Its first mark stands for both.
+            if words.get(at + 1) != Some(&"(mark") {
+                parts.push(Part::Picture);
+            }
+        } else if let Some((mark, more)) = mark {
+            at += 1;
+            rest = more;
+            parts.push(Part::Mark(mark));
+            if let Some((_, marks)) = pictures.last_mut() {
+                marks.push(mark);
+            }
+        } else if let Some((mark, more)) = number(word, "[", ']') {
+            rest = more;
+            parts.push(Part::Mark(mark));
+        } else if let Some((_, more)) = number(word, "[area", ']') {
+            rest = more;
+            parts.push(Part::Picture);
+        } else {
+            parts.push(Part::Word(word.to_string()));
+        }
+        if !rest.is_empty() {
+            parts.push(Part::Word(rest.to_string()));
+        }
+        at += 1;
+    }
+    (parts, pictures)
+}
+
+/// A chat the words can go to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Target {
     pub id: String,
     pub title: String,
     pub project: String,
     /// The computer's name, for one on another computer.
     pub computer: Option<String>,
+    pub coordinator: bool,
     /// Its project's main coordinator, which gets what is said about the project.
     pub main: bool,
+    /// The Ghostex Flow lane it is in, when lanes are known.
+    pub lane: Option<String>,
+    /// It leads that lane, so it gets what is said about the lane.
+    pub leads: bool,
+    /// The titles of its workers, which nobody talks to: it gets what is said to them.
+    pub workers: Vec<String>,
 }
 
 /// Words in a coordinator's title that nobody says to name it.
@@ -308,27 +574,121 @@ const FILLER: [&str; 9] = [
 const BEFORE_PROJECT: [&str; 10] = [
     "in", "for", "on", "to", "at", "about", "from", "inside", "project", "ask",
 ];
+/// "The Maestro coordinator": so does a project's or a lane's name before one of these.
+const AFTER_PROJECT: [&str; 4] = ["project", "lane", "coordinator", "pm"];
 
 /// Whether `name`'s words come right after each other in `text`; answers where they start.
 fn find(text: &[Word], name: &[String]) -> Option<usize> {
-    if name.is_empty() || name.len() > text.len() {
-        return None;
-    }
-    (0..=text.len() - name.len()).find(|at| {
-        text[*at..]
-            .iter()
-            .zip(name)
-            .all(|(word, name)| word.letters == *name)
+    finds(text, name).next()
+}
+
+fn finds<'a>(text: &'a [Word], name: &'a [String]) -> impl Iterator<Item = usize> + 'a {
+    let last = (text.len() + 1).saturating_sub(name.len().max(1));
+    (0..last).filter(move |at| {
+        !name.is_empty()
+            && text[*at..]
+                .iter()
+                .zip(name)
+                .all(|(word, name)| word.letters == *name)
     })
 }
 
-/// The coordinator `text` names outright, if it names exactly one: the coordinator by its title
-/// ("tell the Feedback Coordinator to…"), else the main coordinator of a project ("in Maestro…").
+/// Whether what follows `before` is who the words are for: "send this to…", "tell the…".
+fn addressed(before: &[Word]) -> bool {
+    let mut before = before.iter().rev().map(|word| word.letters.as_str());
+    let mut last = before.next();
+    if last == Some("the") {
+        last = before.next();
+    }
+    match last {
+        Some("tell" | "ask") => true,
+        Some("to") => before
+            .take(4)
+            .any(|word| matches!(word, "send" | "sent" | "sending" | "forward")),
+        _ => false,
+    }
+}
+
+/// The words of `text`, with Ghostex's own name as it is written: speech to text makes "Ghost Text"
+/// of it. That is also a thing people talk about, so unless `alone` (the words are only a name) it
+/// counts where a name has to stand: "send it to Ghost Text", "the Ghost Text coordinator".
+///
+/// CDXC:HeyGhostex 2026-12-24 WHY: "send this to the Ghostex coordinator" was written as "the Ghost Text coordinator", matched nothing, and the message went to another chat.
+fn heard(text: &str, alone: bool) -> Vec<Word> {
+    let mut all = Vec::new();
+    for word in words(text) {
+        // "GhostXPM": the name and the word after it, written as one.
+        let glued = ["ghostex", "ghostx"]
+            .iter()
+            .find_map(|name| Some((name.len(), word.letters.strip_prefix(name)?)))
+            .filter(|(_, rest)| !rest.is_empty() && *rest != "s")
+            .map(|(length, rest)| (length, rest.to_string()));
+        if let Some((length, rest)) = glued {
+            let end = word.start + length;
+            all.push(Word {
+                letters: "ghostex".to_string(),
+                start: word.start,
+                end,
+            });
+            all.push(Word {
+                letters: rest,
+                start: end,
+                end: word.end,
+            });
+        } else {
+            all.push(word);
+        }
+    }
+    let mut out: Vec<Word> = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let name = (1..=3.min(all.len() - at))
+            .filter_map(|count| {
+                let letters: String = all[at..at + count]
+                    .iter()
+                    .map(|word| word.letters.as_str())
+                    .collect();
+                let sounds = sounds(&letters);
+                let off = distance(&sounds, NAME);
+                let near = letters.starts_with('g') && sounds.starts_with("GSTK") && off <= 1;
+                near.then_some((off, count))
+            })
+            .min();
+        let count = name.map_or(1, |(_, count)| count);
+        let named = name.is_some_and(|(off, count)| {
+            let next = all.get(at + count).map(|word| word.letters.as_str());
+            off == 0
+                || alone
+                || addressed(&out)
+                || next.is_some_and(|next| AFTER_PROJECT.contains(&next))
+        });
+        let count = if named { count } else { 1 };
+        out.push(Word {
+            letters: if named {
+                "ghostex".to_string()
+            } else {
+                all[at].letters.clone()
+            },
+            start: all[at].start,
+            end: all[at + count - 1].end,
+        });
+        at += count;
+    }
+    out
+}
+
+fn letters(name: &str) -> Vec<String> {
+    words(name).into_iter().map(|word| word.letters).collect()
+}
+
+/// The chat `text` names outright, if it names exactly one: by its title ("tell the Feedback
+/// Coordinator to…"), else the one that leads the lane or the project it names ("in Maestro…").
 /// Anything less plain is for the small agent.
+///
+/// Threads have titles like "Fix the toast", which are also things to say: only "send this to…" and
+/// "tell…" name one.
 pub fn named<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
-    let said = words(text);
-    let letters =
-        |name: &str| -> Vec<String> { words(name).into_iter().map(|w| w.letters).collect() };
+    let said = heard(text, false);
     let mut best: Vec<&Target> = Vec::new();
     let mut length = 0;
     for target in targets {
@@ -339,13 +699,15 @@ pub fn named<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
             .cloned()
             .collect();
         let whole = title.len() > 1 && find(&said, &title).is_some();
-        let called = find(&said, &core).is_some_and(|at| {
+        let called = finds(&said, &core).any(|at| {
             said.get(at + core.len())
                 .is_some_and(|next| next.letters == "coordinator")
         });
-        if !(whole || called) {
+        let told = |name: &[String]| finds(&said, name).any(|at| addressed(&said[..at]));
+        if !(target.coordinator && (whole || called) || told(&title)) {
             continue;
         }
+        // "The Ghostex coordinator" leads that lane; a title that only begins with it is longer.
         match core.len().max(1).cmp(&length) {
             std::cmp::Ordering::Greater => (best, length) = (vec![target], core.len().max(1)),
             std::cmp::Ordering::Equal => best.push(target),
@@ -355,38 +717,285 @@ pub fn named<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
     if !best.is_empty() {
         return (best.len() == 1).then(|| best[0]);
     }
-    let mut projects: Vec<&Target> = Vec::new();
-    let mut length = 0;
-    for target in targets {
-        let name = letters(&target.project);
-        let Some(at) = find(&said, &name) else {
-            continue;
+    // A worker's name, when no chat of the user's own has it.
+    let above = longest(targets, |target| {
+        let titles = target.workers.iter().map(|title| letters(title));
+        titles
+            .filter(|title| finds(&said, title).any(|at| addressed(&said[..at])))
+            .map(|title| title.len())
+            .max()
+    });
+    if above.0 > 0 {
+        return match above.1.as_slice() {
+            [only] => Some(only),
+            _ => None,
         };
-        let the = at > 0 && said[at - 1].letters == "the";
-        let before = at
-            .checked_sub(1 + usize::from(the))
-            .map(|at| said[at].letters.as_str());
-        let after = said.get(at + name.len()).map(|word| word.letters.as_str());
-        if before.is_some_and(|word| BEFORE_PROJECT.contains(&word)) || after == Some("project") {
-            // "The Ghostex website" is that project, and not Ghostex.
-            match name.len().cmp(&length) {
-                std::cmp::Ordering::Greater => (projects, length) = (vec![target], name.len()),
-                std::cmp::Ordering::Equal => projects.push(target),
-                std::cmp::Ordering::Less => {}
+    }
+    let place = |name: &str| -> Option<usize> {
+        let name = letters(name);
+        let named = finds(&said, &name).any(|at| {
+            let the = at > 0 && said[at - 1].letters == "the";
+            let before = at
+                .checked_sub(1 + usize::from(the))
+                .map(|at| said[at].letters.as_str());
+            let after = said.get(at + name.len()).map(|word| word.letters.as_str());
+            before.is_some_and(|word| BEFORE_PROJECT.contains(&word))
+                || after.is_some_and(|word| AFTER_PROJECT.contains(&word))
+        });
+        named.then_some(name.len())
+    };
+    // "The Ghostex website" is that project, and not Ghostex.
+    let lanes = longest(targets, |target| {
+        target
+            .lane
+            .as_deref()
+            .filter(|_| target.leads)
+            .and_then(place)
+    });
+    let projects = longest(targets, |target| place(&target.project));
+    if lanes.0 > 0 && lanes.0 >= projects.0 {
+        return match lanes.1.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        };
+    }
+    lead(&projects.1)
+}
+
+/// Whether `text` tells who it is for, "send this to…" or "tell…", with `target`'s name right there.
+/// A name anywhere else may only be talked about: "in the same style as the one from Maestro".
+pub fn addresses(text: &str, target: &Target) -> bool {
+    let said = heard(text, false);
+    let title = letters(&target.title);
+    let core: Vec<String> = title
+        .iter()
+        .filter(|word| !FILLER.contains(&word.as_str()))
+        .cloned()
+        .collect();
+    let lane = target.lane.as_deref().filter(|_| target.leads);
+    let names = [title, core, letters(&target.project)]
+        .into_iter()
+        .chain(lane.map(letters))
+        .chain(target.workers.iter().map(|title| letters(title)));
+    let mut names = names.filter(|name| !name.is_empty());
+    names.any(|name| finds(&said, &name).any(|at| addressed(&said[..at])))
+}
+
+/// Whether the user takes back what they said: "Send this to Maestro. No wait, …".
+pub fn takes_back(text: &str) -> bool {
+    const BACK: [&[&str]; 6] = [
+        &["no", "wait"],
+        &["no", "not"],
+        &["wait", "no"],
+        &["no", "sorry"],
+        &["actually", "no"],
+        &["i", "mean"],
+    ];
+    let said = words(text);
+    BACK.iter().any(|back| {
+        said.windows(back.len()).any(|said| {
+            said.iter()
+                .zip(*back)
+                .all(|(said, back)| said.letters == *back)
+        })
+    })
+}
+
+/// The most words a name is taken apart into: "Ghost X P M".
+const APART: usize = 5;
+/// Fewer consonants than this sound like too many things.
+const LEAST_SOUNDS: usize = 4;
+
+/// The chats whose name, or whose project's, sounds like what the user says right after "send this
+/// to…" or "tell…", when no name is there as it is written: "Kiwi Make" for Kiwimake, "cost XPM" for
+/// Ghostex PM. The best fits only, by their place in `targets`; a project's name means its
+/// coordinators.
+pub fn sounds_like(text: &str, targets: &[Target]) -> Vec<usize> {
+    let said = words(text);
+    let mut best: (usize, usize, Vec<usize>) = (usize::MAX, 0, Vec::new());
+    for at in (0..said.len()).filter(|at| addressed(&said[..*at])) {
+        for count in 1..=APART.min(said.len() - at) {
+            let joined: String = said[at..at + count]
+                .iter()
+                .map(|word| word.letters.as_str())
+                .collect();
+            let heard = sounds(&joined);
+            for (index, target) in targets.iter().enumerate() {
+                let project = target.coordinator.then(|| target.project.clone());
+                let led = target.main.then(|| format!("{} pm", target.project));
+                for name in [Some(target.title.clone()), project, led]
+                    .into_iter()
+                    .flatten()
+                {
+                    let name = letters(&name).concat();
+                    let sounded = sounds(&name);
+                    let off = if joined == name {
+                        0
+                    } else if sounded.len() < LEAST_SOUNDS || heard.is_empty() {
+                        continue;
+                    } else {
+                        // One sound off in a long name is a slip, in a short one another word.
+                        let off = distance(&heard, &sounded);
+                        if off > usize::from(sounded.len() > 6) {
+                            continue;
+                        }
+                        1 + off
+                    };
+                    let better = off < best.0 || off == best.0 && sounded.len() > best.1;
+                    if better {
+                        best = (off, sounded.len(), vec![index]);
+                    } else if (off, sounded.len()) == (best.0, best.1) && !best.2.contains(&index) {
+                        best.2.push(index);
+                    }
+                }
             }
         }
     }
-    let first = projects.first()?;
-    if projects
+    best.2
+}
+
+fn longest<'a>(
+    targets: &'a [Target],
+    length: impl Fn(&Target) -> Option<usize>,
+) -> (usize, Vec<&'a Target>) {
+    let mut best = (0, Vec::new());
+    for target in targets {
+        match length(target) {
+            Some(length) if length > best.0 => best = (length, vec![target]),
+            Some(length) if length == best.0 => best.1.push(target),
+            _ => {}
+        }
+    }
+    best
+}
+
+/// The main coordinator among the chats of one project; `None` when they are of several.
+fn lead<'a>(chats: &[&'a Target]) -> Option<&'a Target> {
+    let first = chats.first()?;
+    if chats
         .iter()
         .any(|other| (&other.project, &other.computer) != (&first.project, &first.computer))
     {
         return None;
     }
-    match projects.as_slice() {
+    match chats {
         [only] => Some(only),
         several => several.iter().copied().find(|target| target.main),
     }
+}
+
+/// "Undo" and "bring back the last one", said right after the name instead of a request. Answers
+/// where it should go now, which is mostly empty: "move it to the Website Coordinator".
+pub fn asks_back(text: &str) -> Option<&str> {
+    // What Hex wrote for a spoken "undo" of six voices. They count as one only with nothing after.
+    const UNDO_HEARD: [&str; 6] = [
+        "and do",
+        "and oh",
+        "and do that",
+        "and do it",
+        "on do",
+        "undue",
+    ];
+    const ASKS: [&str; 17] = [
+        "undo the last one",
+        "undo that",
+        "undo it",
+        "undo",
+        "bring back the last one",
+        "bring back the last message",
+        "bring the last one back",
+        "bring that back",
+        "bring it back",
+        "take the last one back",
+        "take that back",
+        "take it back",
+        "move the last one",
+        "move that",
+        "move it",
+        "send the last one",
+        "send it",
+    ];
+    let said = words(text);
+    let whole: Vec<&str> = said.iter().map(|word| word.letters.as_str()).collect();
+    if UNDO_HEARD.contains(&whole.join(" ").as_str()) {
+        return Some("");
+    }
+    let ask = ASKS.iter().map(|ask| letters(ask)).find(|ask| {
+        ask.len() <= said.len() && said.iter().zip(ask).all(|(word, ask)| word.letters == *ask)
+    })?;
+    let mut rest = &said[ask.len()..];
+    if rest.first().is_some_and(|word| word.letters == "please") {
+        rest = &rest[1..];
+    }
+    let to = match rest {
+        [] if matches!(ask[0].as_str(), "send" | "move") => return None,
+        [] => return Some(""),
+        [some, other]
+            if (some.letters.as_str(), other.letters.as_str()) == ("somewhere", "else") =>
+        {
+            return Some("");
+        }
+        [to, name, ..] if to.letters == "to" => name,
+        _ => return None,
+    };
+    Some(text[to.start..].trim())
+}
+
+/// The one chat that `text` is the name of, and nothing else.
+pub fn called<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
+    let mut said: Vec<String> = heard(text, true).into_iter().map(|w| w.letters).collect();
+    if said.first().is_some_and(|word| word == "the") {
+        said.remove(0);
+    }
+    if said.is_empty() {
+        return None;
+    }
+    let only = |found: Vec<&'a Target>| match found.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    };
+    let titled = |name: &[String]| -> Vec<&'a Target> {
+        targets
+            .iter()
+            .filter(|target| letters(&target.title) == name)
+            .collect()
+    };
+    if let Some(target) = only(titled(&said)) {
+        return Some(target);
+    }
+    if said.len() > 1
+        && said
+            .last()
+            .is_some_and(|word| AFTER_PROJECT.contains(&word.as_str()) || word == "chat")
+    {
+        said.pop();
+    }
+    let core = |target: &Target| -> Vec<String> {
+        letters(&target.title)
+            .into_iter()
+            .filter(|word| !FILLER.contains(&word.as_str()))
+            .collect()
+    };
+    let leads: Vec<_> = targets
+        .iter()
+        .filter(|target| {
+            target.leads && target.lane.as_deref().map(letters).as_ref() == Some(&said)
+        })
+        .collect();
+    let of_project: Vec<_> = targets
+        .iter()
+        .filter(|target| letters(&target.project) == said)
+        .collect();
+    only(leads)
+        .or_else(|| {
+            let coordinators = targets.iter().filter(|target| target.coordinator);
+            only(coordinators.filter(|target| core(target) == said).collect())
+        })
+        .or_else(|| lead(&of_project))
+        .or_else(|| {
+            let has = |target: &&Target| target.workers.iter().any(|title| letters(title) == said);
+            only(targets.iter().filter(has).collect())
+        })
 }
 
 /// `text` without the name at its start, for words that are already known to follow it: a name
@@ -416,48 +1025,58 @@ pub fn without_name<'a>(text: &'a str, like: &[String]) -> &'a str {
     }
 }
 
-const ORDINALS: [[&str; 3]; 4] = [
+const ORDINALS: [[&str; 3]; 9] = [
     ["one", "first", "1"],
     ["two", "second", "2"],
     ["three", "third", "3"],
     ["four", "fourth", "4"],
+    ["five", "fifth", "5"],
+    ["six", "sixth", "6"],
+    ["seven", "seventh", "7"],
+    ["eight", "eighth", "8"],
+    ["nine", "ninth", "9"],
 ];
 
-/// Which of the coordinators on screen the user said: by name, by its project, or by its place.
+/// Said around a name or a place, and in many titles.
+const AROUND_NAME: [&str; 24] = [
+    "a", "an", "and", "chat", "for", "go", "goes", "in", "is", "it", "number", "of", "on", "one",
+    "please", "send", "that", "the", "thread", "this", "to", "with", "yes", "ghostex",
+];
+
+/// Which of the chats on screen the user said: by name, by its lane or project, or by its place.
 /// `None` while it could be more than one.
 pub fn chosen<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
-    let said = words(text);
+    let said = heard(text, true);
     if said.is_empty() {
         return None;
     }
-    if let Some(target) = named(text, targets) {
+    if let Some(target) = called(text, targets).or_else(|| named(text, targets)) {
         return Some(target);
     }
-    // The name alone, which may be the start of another one's: "Ghostex" beside "Ghostex website".
-    let is = |name: &str| {
-        words(name)
-            .iter()
-            .map(|word| &word.letters)
-            .eq(said.iter().map(|word| &word.letters))
-    };
-    let mut alone = targets
-        .iter()
-        .filter(|target| is(&target.project) || is(&target.title));
-    if let (Some(only), None) = (alone.next(), alone.next()) {
-        return Some(only);
+    // From the back: "the second one" says "one" too.
+    let place = ORDINALS.iter().rposition(|place| {
+        said.iter()
+            .any(|word| place.contains(&word.letters.as_str()))
+    });
+    let around = |word: &str| AROUND_NAME.contains(&word) || FILLER.contains(&word);
+    let only_place = said.iter().all(|word| {
+        around(&word.letters)
+            || ORDINALS
+                .iter()
+                .any(|place| place.contains(&word.letters.as_str()))
+    });
+    if let Some(place) = place.filter(|_| only_place) {
+        return targets.get(place);
     }
     // Only words that belong to one of them count.
-    let own = |target: &Target| -> Vec<String> {
-        words(&format!("{} {}", target.title, target.project))
-            .into_iter()
-            .map(|word| word.letters)
-            .filter(|word| !FILLER.contains(&word.as_str()))
-            .collect()
-    };
-    let names: Vec<Vec<String>> = targets.iter().map(own).collect();
+    let names: Vec<Vec<String>> = targets
+        .iter()
+        .map(|target| letters(&format!("{} {}", target.title, target.project)))
+        .collect();
     let mut hits = (0..targets.len()).filter(|index| {
         said.iter().any(|word| {
-            names[*index].contains(&word.letters)
+            !around(&word.letters)
+                && names[*index].contains(&word.letters)
                 && names
                     .iter()
                     .filter(|other| other.contains(&word.letters))
@@ -466,17 +1085,7 @@ pub fn chosen<'a>(text: &str, targets: &'a [Target]) -> Option<&'a Target> {
         })
     });
     match (hits.next(), hits.next()) {
-        (Some(only), None) => return targets.get(only),
-        (Some(_), Some(_)) => return None,
-        _ => {}
+        (Some(only), None) => targets.get(only),
+        _ => None,
     }
-    if said.iter().any(|word| word.letters == "last") {
-        return targets.last();
-    }
-    // From the back: "the second one" says "one" too.
-    let place = ORDINALS.iter().rposition(|place| {
-        said.iter()
-            .any(|word| place.contains(&word.letters.as_str()))
-    })?;
-    targets.get(place)
 }

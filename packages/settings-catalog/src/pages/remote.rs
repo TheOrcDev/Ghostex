@@ -46,8 +46,8 @@ pub(crate) fn your_computers() -> Section {
         "yourComputers",
         "Your computers",
         vec![
-            row("computerMesh", "Your mesh", "Add a computer to your mesh once and it reaches all your others. Each one needs Tailscale."),
-            row("computerMeshAgentAccess", "Agent access", "While it is on for two computers in your mesh, their agents can read, message and start chats on each other."),
+            row("computerMesh", "Your main computer", "Pick one computer. Every computer you connect can then use all the others. Each one needs Tailscale."),
+            row("computerMeshAgentAccess", "Agent access", "While it is on for two of your computers, their agents can read, message and start chats on each other."),
         ],
     )
 }
@@ -60,6 +60,7 @@ pub(crate) fn current_machine() -> Section {
             row("computerName", "Name", "The computer's name, set by the system; Ghostex, your phone and other computers show it, and it titles this row."),
             row("computerShortName", "Short name", "The name this computer's Ghostex AI and Autopilot rows show; kept on the computer, so your phone and other computers show it too. Empty, it is the computer's name without \"(2)\" or the owner's name."),
             row("computerIcon", "Icon", "The computer's icon beside its name in the sidebar and the chat; kept on the computer, so your phone and other computers show it too."),
+            row("computerLetters", "Letters", "Up to two characters on a computer's icon, everywhere the icon shows, such as 14 and 16 for two Macs; kept on the computer, so your phone and other computers show them too. Empty, there are none."),
             row("sshAccess", "SSH access", "Lets your phone and other computers sign in to this machine; Easy Connect and Tailscale need it. Ghostex can turn it on with one admin prompt."),
         ],
     )
@@ -146,7 +147,7 @@ pub(crate) fn remote_advanced() -> Section {
         "remoteAdvanced",
         crate::power_user_flags::SECTION_TITLE,
         vec![
-            row("easyConnectRelay", "Relay", "Where phones meet this computer: Ghostex's relay first with Tailscale's public relays as fallback, public relays only, or a relay you run."),
+            row("easyConnectRelay", "Relay", "How phones and your other computers reach this one: through Ghostex's relay first and Tailscale's public relays when it doesn't answer, public relays only, or a relay you run."),
             row(
                 "servedPorts",
                 "Easy Connect served ports",

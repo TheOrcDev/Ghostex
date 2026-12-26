@@ -411,7 +411,7 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // Settings > Agents' Default model pickers, which only project the model picker for the
         // agent and pick the caller sends (server/agent_default_model_menu.rs).
         "/api/agentDefaultModelMenu" => remote_allowed(path),
-        // The Boost pill's prompt editor and hint on the phone and on a desktop connected to this
+        // The Boost pill's prompt editor on the phone and on a desktop connected to this
         // computer: the prompts this computer adds under its sessions' messages (boosts.rs).
         crate::boosts::BOOSTS_ENDPOINT => remote_allowed(path),
         // CDXC:GhostexDocs 2026-12-18 WHY: the public docs' page list, search and text (docs_site/mod.rs); a desktop or phone connected to this computer reads them like the desktop does.
@@ -482,9 +482,13 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         */
         | "/api/createWorkspaceTerminal"
         | "/api/createAgentSession"
+        // Ask an agent in Add Project (project_chat/), on the computer picked there: it takes the
+        // user's words and starts an ordinary chat.
+        | crate::project_chat::START_PROJECT_CHAT_ENDPOINT
         | "/api/relocateProject"
         // Move to project takes a chat out of No project (no_project/move_chat.rs): project and session ids and the target project's id.
         | "/api/moveSessionToProject"
+        | "/api/checkProjectMove"
         | "/api/forkSession"
         // Bring back a fork's new turns to its parent conversation (Q5394).
         | "/api/bringBackFork"
@@ -679,6 +683,8 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         | "/api/readRemoteThreadWait"
         // The subworkers here of a connected computer's sessions (agents/subworker_links/remote.rs).
         | "/api/subworkerSessions"
+        // Finished workers here of a connected computer's coordinators (server/finished_worker_runtime.rs).
+        | "/api/finishedWorkers"
         // Repoints `remoteCoordinatorThreadOf` on the thread's computer when a coordinator here
         // moves an existing remote thread to another coordinator here (coordinators/remote_relay.rs).
         | "/api/repointRemoteCoordinatorThread"
@@ -813,6 +819,7 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // CDXC:LivePages 2026-12-21 WHY: remote-allowed like importVisualPageAnswers: Withdraw page, Undo withdraw, and Ask for changes act on the Live page hosted by this gxserver for owner devices (desktop, web, paired phone). Security gate refuses non-owner callers (`visual_page_user_action_refusal`).
         | "/api/withdrawVisualPage"
         | "/api/undoWithdrawVisualPage"
+        | "/api/takeBackVisualPageAnswers"
         | "/api/requestVisualPageChanges"
         | "/api/saveSessionChatImage"
         | "/api/saveSessionChatAttachment"
@@ -896,6 +903,9 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         | "/api/removeProject"
         // Like updateProject: a sidebar showing another computer's projects renames one there, and `ghostex rename-project --computer` relays it. Display name only; the caller names a project, never a folder.
         | "/api/renameProject"
+        // The same for the project's icon. Looking for its logo reads only the project's own folder.
+        | "/api/setProjectIcon"
+        | "/api/findProjectIcon"
         // A project's extra folders from a sidebar or phone showing that computer: take one out or
         // make one the main folder. Both only reorder the project's own list; adding a folder
         // names a new path for agents, so it stays with the computer's own clients.
@@ -1084,9 +1094,10 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         */
         "/api/createGithubIssue" | "/api/dismissWorkNotice" => remote_allowed(path),
         // CDXC:RemoteMachines 2026-11-12 WHY: a computer's icon is a picture name the user picked for it (computer_icon.rs); every client that reaches this computer reads it, and the desktop app and phone of its owner set it from wherever they are, so both answer on either listener.
-        "/api/computerIcon" | "/api/setComputerIcon" | "/api/setComputerShortName" => {
-            remote_allowed(path)
-        }
+        "/api/computerIcon"
+        | "/api/setComputerIcon"
+        | "/api/setComputerShortName"
+        | "/api/setComputerLetters" => remote_allowed(path),
         "/api/readWorkTracker" | "/api/setWorkTracker" => full_local(path),
         "/api/updateTeamFlow" => full_local(path),
         /*
@@ -1164,6 +1175,9 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // computers, and every computer's with the user's rules for this one's clients and the
         // phone (free_computers/). They change nothing.
         "/api/readComputerState" | "/api/listComputerStates" => remote_allowed(path),
+        // The questions this computer asked about expiring limit resets, for the user's other
+        // computers (accounts/reset_asks/peers.rs). It changes nothing.
+        "/api/readResetAsks" => remote_allowed(path),
         // The Ghostex app on this computer says how long it had no input (free_computers/).
         "/api/reportComputerInput" => full_local(path),
         // Hides the warning until what is low clears (or snoozes memory alerts), from any of the user's devices.
@@ -1191,9 +1205,13 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // A recorded or typed turn for a call the client opened (`voice_agent/clip.rs`): any client that may call.
         "/api/voiceAgentClip" | "/api/voiceAgentText" => remote_allowed(path),
         "/api/setVoiceAgentKey" => full_local(path),
-        // Hey Ghostex's check of the name and its pick of the coordinator, for the app on this
-        // computer, whose microphone listens (voice_agent/hey_ghostex.rs).
-        "/api/heyGhostexCheck" | "/api/heyGhostexPick" => full_local(path),
+        // What this computer's chats work on, for Hey Ghostex on the user's other computers.
+        "/api/heyGhostexAbout" => remote_allowed(path),
+        // Hey Ghostex's check of the name, its pick of the chat and what it keeps of a request, for
+        // the app on this computer, whose microphone listens (voice_agent/hey_ghostex.rs).
+        "/api/heyGhostexCheck" | "/api/heyGhostexPick" | "/api/noteDictationRequest" => {
+            full_local(path)
+        }
         // Media Gen (server/src/media/): image, image-edit, and video generation across OpenRouter,
         // Google AI Studio, fal.ai, and official Antigravity/Codex subscription workers. Keys and
         // gallery live on the main computer (`/api/mediaRemote` for peer gxserver-to-gxserver calls).
@@ -1230,6 +1248,8 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // A session's to-dos for the user (session_needs_you/): kept by the `ghostex needs-you`
         // an agent runs on this computer. The user's Done arrives as `/api/coordinatorBoard`.
         "/api/sessionNeedsYou" => full_local(path),
+        // What agents changed in Ghostex, with undo, and the things they may change (agent_controls/).
+        crate::agent_controls::AGENT_CONTROLS_ENDPOINT => full_local(path),
         "/api/agentReminders" => full_local(path),
         // `ghostex automation-fire` (automations/events.rs): a script, CI step or agent on this
         // computer fires an automation's event trigger.
@@ -1241,9 +1261,13 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // The user's numbered messages, read by the `ghostex message` an agent runs on this
         // computer (chat_message_numbers.rs).
         crate::chat_message_numbers::CHAT_MESSAGES_ENDPOINT => full_local(path),
-        // Search of every chat's messages, read by `ghostex sessions search` on this computer
-        // (chat_search/); snippets carry chat words, so other computers do not reach it yet.
-        crate::chat_search::SEARCH_ENDPOINT => full_local(path),
+        // The one search (Cmd+K) of the user's devices: what was said in every chat, a few messages
+        // around a result, and the names of closed chats, Live pages and automations (chat_search/,
+        // search_names.rs). The same words and titles `/api/listPreviousSessions` with `chatSearch`
+        // and a chat's own transcript already give them.
+        crate::chat_search::SEARCH_ENDPOINT
+        | crate::chat_search::PREVIEW_ENDPOINT
+        | crate::search_names::SEARCH_NAMES_ENDPOINT => remote_allowed(path),
         // One question by its tag, read by the `ghostex question show` an agent runs on this
         // computer (chat_item_quotes/).
         crate::chat_item_quotes::CHAT_QUESTIONS_ENDPOINT => full_local(path),
@@ -1275,6 +1299,8 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         "/api/createSecretRequest"
         | "/api/waitSecretRequest"
         | "/api/cancelSecretRequest"
+        | "/api/listSavedSecrets"
+        | "/api/describeSavedSecret"
         | "/api/readSecretProviders"
         | "/api/saveSecretProvider"
         | "/api/removeSecretProvider"
@@ -1344,6 +1370,7 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         | "/api/waitConnectorAgentTools"
         | "/api/readConnectorRules"
         | "/api/setConnectorRule"
+        | "/api/setConnectorAppRule"
         | "/api/signInConnectorCli"
         | "/api/cancelConnectorCliSignIn"
         | "/api/signOutConnectorCli"
@@ -1607,6 +1634,8 @@ pub fn endpoint_for(path: &str) -> Option<EndpointDescriptor> {
         // CDXC:RemoteMachines 2026-11-03 WHY: the desktop app registers the computers it is connected to (and, through its tunnel, how a connected computer reaches this one back); it carries a loopback address and that computer's token, so only this computer's own clients and the tunnel may call these.
         crate::connected_computers::pairs::ENDPOINT
         | crate::connected_computers::mesh::ENDPOINT
+        | crate::connected_computers::mesh::REQUESTS_ENDPOINT
+        | crate::connected_computers::mesh::PHONES_ENDPOINT
         | "/api/registerConnectedComputer"
         | "/api/unregisterConnectedComputer"
         | "/api/listConnectedComputers"

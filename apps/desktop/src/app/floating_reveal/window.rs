@@ -18,9 +18,14 @@ use gpui::size;
 use gpui_component::h_flex;
 
 use super::model::*;
-use crate::app::helpers::*;
+use crate::app::core::*;
+use crate::app::helpers::sidebar::env_and_bridge::*;
+use crate::app::helpers::titlebar::urls_and_sessions::*;
+use crate::app::helpers::window_glass::*;
+use crate::app::helpers::work_area_frame::*;
+use crate::app::model::focus_and_keyboard::*;
 use crate::app::render::agents_workspace_layout::AgentsWorkspaceLayout;
-use crate::*;
+use crate::prelude::*;
 
 /// The root of the floating window. It borrows the app entity and draws the same sidebar and
 /// sessions column the docked layout draws, so there is one implementation of each.
@@ -47,7 +52,12 @@ impl Render for FloatingRevealWindow {
             // AppKit slides the window the view's size is held (`ghostexSetContentSizeHeld:`), so
             // the viewport, unlike the window's live bounds, keeps the full width and nothing
             // reflows.
-            let offset = window.viewport_size().width.as_f32() - width;
+            // Opening from the narrow column they are pinned left instead, where the column was.
+            let offset = if app.floating_reveal_closed_width() > 0.0 {
+                0.0
+            } else {
+                window.viewport_size().width.as_f32() - width
+            };
             let card = app.floating_reveal_card_inset(content) > 0.0;
             let joins_rail = app.floating_panel_joins_rail(content);
             // Joined to the rail, the panel's last point is the work area card's edge, which the

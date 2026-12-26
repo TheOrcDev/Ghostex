@@ -12,6 +12,7 @@
 // edit is the `pub(crate) ` prefix each moved method needs to stay callable
 // from its siblings.
 pub(crate) mod actions;
+pub(crate) mod agent_pages;
 #[cfg(not(ghostex_web))]
 pub(crate) mod broadcast_auto;
 pub(crate) mod broadcast_cover;
@@ -40,6 +41,7 @@ pub(crate) mod switch_requests;
 pub(crate) mod window;
 pub(crate) mod window_activation;
 
+mod add_project_ask_agent;
 pub(crate) mod add_project_modal_lifecycle;
 pub(crate) mod add_session_link_modal_lifecycle;
 pub(crate) mod agent_hooks_required_modal_lifecycle;
@@ -50,8 +52,10 @@ pub(crate) mod app_modal_hydrate;
 pub(crate) mod app_new;
 pub(crate) mod background_jobs;
 pub(crate) mod browser_agent_pages;
+pub(crate) mod browser_blank_page;
 pub(crate) mod browser_history;
 pub(crate) mod browser_history_modal_lifecycle;
+pub(crate) mod browser_page_crash;
 pub(crate) mod browser_page_notifications;
 pub(crate) mod browser_pane;
 pub(crate) mod browser_parked_runtime;
@@ -59,6 +63,7 @@ pub(crate) mod browser_profile_settings;
 pub(crate) mod browser_site_requests;
 pub(crate) mod browser_system_player;
 pub(crate) mod browser_tab_lend;
+pub(crate) mod browser_tab_sound;
 pub(crate) mod canvas;
 pub(crate) mod cef_deferred_startup;
 pub(crate) mod chrome_input_focus;
@@ -89,6 +94,7 @@ pub(crate) mod display_scale_offer;
 pub(crate) mod docs_annotation_feedback;
 pub(crate) mod drag_resize;
 pub(crate) mod easy_connect_helper_notice_lifecycle;
+pub(crate) mod edit_project_modal_lifecycle;
 pub(crate) mod export_transcript_modal_lifecycle;
 pub(crate) mod feedback_modal_lifecycle;
 pub(crate) mod find_prompts_modal_lifecycle;
@@ -97,6 +103,7 @@ pub(crate) mod focus;
 pub(crate) mod focused_chat_hotkeys;
 pub(crate) mod freefall;
 pub(crate) mod ghostex_capture;
+pub(crate) mod gx_air;
 pub(crate) mod gx_chat;
 pub(crate) mod gx_store;
 pub(crate) mod hey_ghostex;

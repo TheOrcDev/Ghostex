@@ -78,6 +78,9 @@ pub fn handle(state: &mut ChatState, action: &UserAction, context: &ChatContext)
         ActionKind::RestartInMode => crate::menus::mode_restart::toggle(state, action),
         ActionKind::SetClaudeChrome => crate::menus::chrome_switch::toggle(state, action),
         ActionKind::SetAutomaticCompaction => crate::transcript::compaction::set(state, action),
+        ActionKind::GoBackToModel => {
+            crate::transcript::model_change::go_back_to_model(state, action, context)
+        }
         ActionKind::RestartWaitingNow => crate::menus::mode_restart::restart_now(state, action),
 
         _ => Vec::new(),
@@ -103,6 +106,7 @@ fn accounts(state: &mut ChatState, action: &UserAction) -> Vec<Effect> {
     // moment this read answered, so the panel went straight back to busy and stayed there.
     let request_id = state.core.allocate_request_id();
     state.menus.accounts_request = Some(request_id);
+    crate::menus::switch_press::begin(state, &request, request_id, false);
     vec![Effect::SendRpc {
         request_id,
         method: ChatRpcMethod::AgentAccounts,

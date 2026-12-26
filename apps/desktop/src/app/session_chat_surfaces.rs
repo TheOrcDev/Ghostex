@@ -25,6 +25,29 @@ pub(crate) fn session_chat_agent_for_icon(icon: &'static str) -> Option<&'static
     })
 }
 
+/// The words, and the message that holds them, a chat opens on from a search result.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatSearchJump {
+    pub(crate) query: String,
+    pub(crate) message_id: Option<String>,
+}
+
+impl ChatSearchJump {
+    /// What a `focusSession` or `restorePreviousSession` from the search asks for.
+    pub(crate) fn from_command(
+        command: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<Self> {
+        let text = |key: &str| {
+            let text = command.get(key)?.as_str()?.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        Some(Self {
+            query: text("chatSearchQuery")?,
+            message_id: text("messageId"),
+        })
+    }
+}
+
 impl GhostexGpuiApp {
     pub(crate) fn agents_session_chat_transcript_agent(
         &self,
@@ -972,23 +995,22 @@ impl GhostexGpuiApp {
         view.update(cx, |view, cx| view.request_open_ask_details(item, cx));
     }
 
-    /// Starts the chat's Find with `query` for `sidebar_session_id` after opening a chat-text
+    /// Starts the chat's Find with `query`, at the message it names, for `sidebar_session_id` after opening a chat-text
     /// search result: immediately if its chat view is already visible, else as soon as
     /// `reconcile_agents_chat_surfaces` mounts or shows it.
     pub(crate) fn request_open_chat_search(
         &mut self,
         sidebar_session_id: &str,
-        query: &str,
+        query: &ChatSearchJump,
         cx: &mut gpui::Context<Self>,
     ) {
         let trimmed_id = sidebar_session_id.trim();
-        let trimmed_query = query.trim();
-        if trimmed_id.is_empty() || trimmed_query.is_empty() {
+        if trimmed_id.is_empty() {
             return;
         }
         self.pending_chat_search = Some((
             trimmed_id.to_string(),
-            trimmed_query.to_string(),
+            query.clone(),
             web_time::Instant::now(),
         ));
         let visible = self.chats_on_screen();
@@ -1044,7 +1066,6 @@ impl GhostexGpuiApp {
     pub(crate) fn flush_asked_of_chats_on_screen(&mut self, cx: &mut gpui::Context<Self>) {
         let visible = self.chats_on_screen();
         self.flush_pending_notification_ask_details(&visible, cx);
-        self.flush_inbox_tour(cx);
         self.flush_pending_chat_search(&visible, cx);
     }
 
@@ -1098,7 +1119,9 @@ impl GhostexGpuiApp {
             return;
         };
         self.pending_chat_search = None;
-        view.update(cx, |view, cx| view.open_search_with_query(&query, cx));
+        view.update(cx, |view, cx| {
+            view.open_search_with_query(&query.query, query.message_id.as_deref(), cx)
+        });
     }
 
     pub(crate) fn reconcile_agents_chat_surfaces(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1150,7 +1173,6 @@ impl GhostexGpuiApp {
             self.ensure_native_chat(*session_id, cx);
         }
         self.flush_pending_notification_ask_details(&visible_session_ids, cx);
-        self.flush_inbox_tour(cx);
         self.flush_pending_chat_search(&visible_session_ids, cx);
         // CDXC:SessionChat 2026-09-24 WHY:
         // A parked chat view keeps applying state without repainting (notify_if_shown), so its cached paint is from whenever it was last visible. Without a notify when it becomes visible again, a session switch's first frame was that stale paint and the follow-tail reposition landed frames later: the flicker of switching between chats.

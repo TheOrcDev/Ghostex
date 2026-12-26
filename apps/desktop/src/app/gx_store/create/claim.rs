@@ -270,8 +270,11 @@ impl GhostexGpuiApp {
             cancelled_by_user: false,
             expires_at_ms,
         });
+        if focus {
+            self.gx_store.unified_sidebar.note_new_session(&key);
+        }
         #[cfg(not(ghostex_web))]
-        self.gx_store_flow_chat_made(None, &key, cx);
+        self.gx_store_flow_chat_made();
         self.gx_store.sidebar_list.note_changes(&output.changes);
         self.gx_store_update_sidebar_list(cx);
         Some(key)
@@ -287,10 +290,12 @@ impl GhostexGpuiApp {
         cx: &mut gpui::Context<Self>,
     ) -> bool {
         #[cfg(not(ghostex_web))]
-        self.gx_store_flow_chat_made(pending, real, cx);
+        self.gx_store_flow_chat_made();
         let Some(pending) = pending else {
             return false;
         };
+        let unified = &mut self.gx_store.unified_sidebar;
+        unified.new_session_landed(pending, real);
         let cancelled = self
             .gx_store
             .create

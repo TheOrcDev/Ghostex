@@ -253,4 +253,8 @@ pub const GXSERVER_MIGRATION_IDS: &[&str] = &[
     "0106_session_secret_lines",
     "0107_chat_compactions",
     "0108_subworker_links",
+    "0109_agent_changes",
+    "0110_finished_workers",
+    "0111_gbots_follow_level",
+    "0112_cloud_runs",
 ];

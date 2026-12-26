@@ -189,35 +189,23 @@ fn pill(
             })
         };
         item = item.child(match indicator {
-            Some(indicator) => div()
-                .relative()
-                .flex_shrink_0()
-                .mr(px(2.0 * scale))
-                .size(px(19.2 * scale))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(logo.absolute().size_full().opacity(0.3))
-                .child(
-                    div()
-                        .font_family(crate::app::native_chat::fonts::CHAT_MONO)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_size(px(
-                            crate::app::window::native_modal_kit::UI_TEXT_MARK * scale
-                        ))
-                        .line_height(px(9.9 * scale))
-                        .text_color(if icon == "codex" {
-                            gpui::Hsla::from(gpui::rgb(if appearance.light {
-                                0x285b8c
-                            } else {
-                                0x7db8fb
-                            }))
-                        } else {
-                            appearance.muted
-                        })
-                        .child(indicator.to_owned()),
-                )
-                .children(issue_dot()),
+            Some(indicator) => crate::app::window::native_modal_kit::lettered_mark(
+                logo.size_full(),
+                indicator.to_owned(),
+                if icon == "codex" {
+                    gpui::Hsla::from(gpui::rgb(if appearance.light {
+                        0x285b8c
+                    } else {
+                        0x7db8fb
+                    }))
+                } else {
+                    appearance.muted
+                },
+                crate::app::native_chat::fonts::CHAT_MONO,
+                scale,
+            )
+            .mr(px(2.0 * scale))
+            .children(issue_dot()),
             None => div()
                 .relative()
                 .flex_shrink_0()
@@ -278,13 +266,17 @@ fn pill(
             .flex_shrink_0()
             .text_color(appearance.primary),
     );
-    item.on_click(cx.listener(move |chat, _, window, cx| {
-        if merged {
-            chat.show_model_menu(bounds.get(), window, cx);
-        } else if kind != "options" || !loading {
-            chat.show_option_menu(kind, bounds.get(), window, cx);
-        }
-    }))
+    item.on_click(
+        cx.listener(move |chat, event: &gpui::ClickEvent, window, cx| {
+            chat.menu_from_pill = !event.is_keyboard();
+            if merged {
+                chat.show_model_menu(bounds.get(), window, cx);
+            } else if kind != "options" || !loading {
+                chat.show_option_menu(kind, bounds.get(), window, cx);
+            }
+            chat.menu_from_pill = false;
+        }),
+    )
     // The pill's own box, which its menu lines up with (4px away, right edges equal). Pinned with
     // insets rather than `size_full`: an absolute child without insets sits at the content start,
     // which equals the pill's edge here only because the pill centres its content; the working

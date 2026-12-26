@@ -26,9 +26,14 @@ use gpui_component::h_flex;
 use gpui_component::tooltip::{ManagedTooltipExt as _, ManagedTooltipPlacement};
 
 use crate::app::consts::*;
-use crate::app::helpers::*;
-use crate::app::model::*;
-use crate::*;
+use crate::app::core::*;
+use crate::app::helpers::browser::*;
+use crate::app::helpers::chrome_palette::*;
+use crate::app::helpers::remote::browser_route::*;
+use crate::app::helpers::titlebar::tooltips_and_popup_geometry::*;
+use crate::app::model::browser_tabs::types::*;
+use crate::app::model::browser_toolbar_and_media::*;
+use crate::app::model::titlebar_mode::*;
 
 impl GhostexGpuiApp {
     pub(crate) fn render_browser_toolbar(
@@ -178,12 +183,11 @@ impl GhostexGpuiApp {
                         .flex_shrink_0()
                         .px(px(9.0))
                         .items_center()
-                        .child(
-                            svg()
-                                .path(mark.asset)
-                                .size(px(14.0))
-                                .text_color(chrome_color(0xb7b7b7, 0x525252)),
-                        ),
+                        .child(mark.icon.element(
+                            14.0,
+                            1.0,
+                            chrome_color(0xb7b7b7, 0x525252).into(),
+                        )),
                 )
             })
             .child(

@@ -136,8 +136,39 @@ fn pending_chat_action(action: &PendingAction, page_id: &str) -> Option<Value> {
             "note": page_change_note(&action.body),
             "atMs": action.created_at_ms,
         })),
-        PendingActionKind::ShareLink => None,
+        PendingActionKind::ShareLink
+        | PendingActionKind::PageDismiss
+        | PendingActionKind::PageSnooze => None,
     }
+}
+
+/// Queues a choice from a Live page's ⋯ menu: a call to the page's gxserver, `route` with `body`.
+pub(crate) fn enqueue_page_menu_call(
+    kind: PendingActionKind,
+    page_id: &str,
+    subject: String,
+    machine_id: Option<String>,
+    route: &str,
+    body: &Value,
+    cx: &mut App,
+) {
+    let machine = machine_id
+        .as_deref()
+        .unwrap_or(ghostex_gx_core::LOCAL_MACHINE_ID);
+    // Snoozed after a Dismiss that failed, or the other way round: the last choice stands.
+    let id = format!("pageMenu\u{1f}{machine}\u{1f}{page_id}");
+    let action = PendingAction {
+        id,
+        kind,
+        subject,
+        machine_id,
+        url: route.to_string(),
+        body: body.to_string(),
+        created_at_ms: now_ms(),
+        attempts: 0,
+        failure: None,
+    };
+    enqueue(action, cx);
 }
 
 /// Whether a message from a page's bridge hands over what the reader sent: the page's answers
@@ -146,7 +177,7 @@ pub(crate) fn is_page_hand_off(message: &Value) -> bool {
     matches!(message["type"].as_str(), Some("submit" | "change"))
 }
 
-/// Queues a Live page's Send / Skip all / Seen / Archive, or its request for a change, into the
+/// Queues a Live page's Send / Seen / Archive, or its request for a change, into the
 /// pending actions queue and notifies every open chat view on that computer in the same turn.
 /// `message` is the page's hand-off (`is_page_hand_off`) and `body` what it would post.
 pub(crate) fn enqueue_live_page_hand_off(
@@ -294,14 +325,12 @@ fn notify_chats_for_page_action(action: &PendingAction, phase: PageActionPhase<'
     {
         return;
     }
-    if action.kind == PendingActionKind::PageChange {
-        let ask = match phase {
-            PageActionPhase::Pending => PageAsk::OnItsWay,
-            PageActionPhase::Settled => PageAsk::Taken,
-            PageActionPhase::Failed(_) => PageAsk::NotSent,
-        };
-        tell_inbox_page_asked(page_id, ask, cx);
-    }
+    let ask = match phase {
+        PageActionPhase::Pending => PageAsk::OnItsWay,
+        PageActionPhase::Settled => PageAsk::Taken,
+        PageActionPhase::Failed(_) => PageAsk::NotSent,
+    };
+    tell_inbox_page_asked(page_id, ask, cx);
     let seen_only = action.kind == PendingActionKind::PageArchive;
     let chats: Vec<Entity<NativeChatView>> = cx
         .try_global::<PendingActions>()
@@ -657,10 +686,13 @@ async fn try_until_settled(id: String, cx: &mut AsyncApp) {
             Ok(url) => {
                 let body = action.body.clone();
                 let timeout = Duration::from_millis(pending_action_try_timeout_ms(&action));
-                let (status, error) = cx
+                let (status, error, unchanged) = cx
                     .background_executor()
                     .spawn(async move { post(&url, &body, timeout) })
                     .await;
+                if unchanged {
+                    cx.update(|cx| tell_nothing_changed(&action, cx));
+                }
                 pending_action_outcome(action.kind, status, error.as_deref())
             }
         };
@@ -783,7 +815,9 @@ fn landed(action: &PendingAction, reply: &Value, cx: &mut App) {
         }
         PendingActionKind::PageSend
         | PendingActionKind::PageArchive
-        | PendingActionKind::PageChange => {}
+        | PendingActionKind::PageChange
+        | PendingActionKind::PageDismiss
+        | PendingActionKind::PageSnooze => {}
     }
 }
 
@@ -796,8 +830,9 @@ pub(crate) fn first_app(cx: &App) -> Option<Entity<GhostexGpuiApp>> {
 }
 
 /// Posts `body` to `url` as the page itself does (plain text); the status, `None` when gxserver
-/// was not reached, and the answer's `error` text.
-fn post(url: &str, body: &str, timeout: Duration) -> (Option<u16>, Option<String>) {
+/// was not reached, the answer's `error` text, and whether it says that a page whose answer was
+/// taken back was sent again as it was (`unchanged`), so its agent was told nothing.
+fn post(url: &str, body: &str, timeout: Duration) -> (Option<u16>, Option<String>, bool) {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
@@ -811,16 +846,26 @@ fn post(url: &str, body: &str, timeout: Duration) -> (Option<u16>, Option<String
         .header("X-Ghostex-Answer-Surface", "visual_page_window")
         .send(body)
     else {
-        return (None, None);
+        return (None, None, false);
     };
     let status = response.status().as_u16();
-    let error = response
+    let answer = response
         .body_mut()
         .read_to_string()
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|answer| answer["error"].as_str().map(str::to_string));
-    (Some(status), error)
+        .unwrap_or_default();
+    let error = answer["error"].as_str().map(str::to_string);
+    (Some(status), error, answer["unchanged"] == true)
+}
+
+fn tell_nothing_changed(action: &PendingAction, cx: &mut App) {
+    let (Some(app), Some(page_id)) = (first_app(cx), page_id_of(action)) else {
+        return;
+    };
+    app.update(cx, |app, cx| {
+        app.page_answers_unchanged(page_id, &action.subject, cx)
+    });
 }
 
 /// Hands the sidebar the rows as they are now and redraws every window's sidebar.

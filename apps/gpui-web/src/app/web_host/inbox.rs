@@ -39,14 +39,6 @@ impl GhostexGpuiApp {
         self.gx_store_join_inbox(cx);
     }
 
-    pub(crate) fn inbox_tour_chat(
-        &mut self,
-        session: &SessionKey,
-        _: &mut Context<Self>,
-    ) -> Option<gpui::Entity<crate::app::native_chat::state::NativeChatView>> {
-        self.native_chats.get(session).map(|(_, chat)| chat.clone())
-    }
-
     /// Escape leaves the Inbox the way its row does.
     pub(crate) fn leave_inbox_page(&mut self, cx: &mut Context<Self>) {
         if self.inbox_open {
@@ -68,6 +60,8 @@ impl GhostexGpuiApp {
         self.storage_takeover = None;
         self.media_gen_open = false;
         self.media_gen_takeover = None;
+        // The page they open, or the chat they leave for, is behind a narrow window's sidebar.
+        self.web_put_away_narrow_sidebar();
     }
 
     pub(crate) fn open_inbox_chat(

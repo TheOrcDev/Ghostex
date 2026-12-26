@@ -20,6 +20,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::appearance::ChatAppearance;
+use super::card_deck::{CardDeck as _, PageBehind};
 use super::state::NativeChatView;
 use crate::app::element::CefSurface;
 use crate::app::helpers::GpuiRemoteProjectReference;
@@ -34,8 +35,8 @@ use crate::app::visual_page_modal_lifecycle::{
 #[derive(Default)]
 pub(super) struct CatchUpPage {
     url: String,
-    load_url: String,
-    surface: Option<Entity<CefSurface>>,
+    pub(super) load_url: String,
+    pub(super) surface: Option<Entity<CefSurface>>,
     /// The resolved page URL currently loaded, shared with the submit bridge.
     current_url: Rc<RefCell<String>>,
     /// Reads Live page Send / Archive handoffs from `PAGE_SUBMIT_SCRIPT` so Catch up clears
@@ -56,6 +57,8 @@ pub(super) struct CatchUpPage {
     broadcast_loaded: bool,
     /// The page's "Ask for changes" box, under it (app/page_change_box.rs).
     pub(super) change_box: ChangeBoxSlot,
+    /// What the browser was given of the background behind it (look.rs).
+    pub(super) behind: PageBehind,
 }
 
 impl PageChangeHost for NativeChatView {
@@ -117,6 +120,7 @@ impl NativeChatView {
             } => (url, remote_project),
             ResolvedVisualPageUrl::Disconnected { machine_name } => {
                 self.hide_catch_up_page(cx);
+                self.catch_up_page_away(cx);
                 let p = ChatAppearance::current(&self.snapshot);
                 let s = p.scale;
                 return Some(
@@ -167,6 +171,7 @@ impl NativeChatView {
             return None;
         };
 
+        self.catch_up_page_back(cx);
         *self.board.catch_up_page.remote_project.borrow_mut() = remote_project;
         *self.board.catch_up_page.current_url.borrow_mut() = resolved_url.clone();
         self.board.catch_up_page.hidden = false;
@@ -193,6 +198,9 @@ impl NativeChatView {
                     );
                 });
             }
+            if flipped || url_changed {
+                self.keep_catch_up_backdrop(cx);
+            }
             if url_changed {
                 let base_changed =
                     self.board.catch_up_page.load_url.split('#').next() != load.split('#').next();
@@ -212,6 +220,9 @@ impl NativeChatView {
                 if !surface.read(cx).is_visible() {
                     surface.update(cx, |surface, _| surface.set_visible(true));
                 }
+            }
+            if self.look_mut().wants_picture() {
+                self.picture_new_page(cx);
             }
             let find_bar = self.board.catch_up_page.find.render(
                 "inbox-catch-up-page-find",
@@ -254,7 +265,7 @@ impl NativeChatView {
         if page.failed || page.making {
             return None;
         }
-        let Some(parent) = self.drawn_native_view else {
+        let Some(parent) = self.drawn_page_parent else {
             return None;
         };
         page.making = true;
@@ -401,6 +412,9 @@ impl NativeChatView {
                                                     .then(|| chat_machine_id.clone())
                                             });
                                         let body = body.to_string();
+                                        let _ = chat.update(cx, |chat, cx| {
+                                            chat.catch_up_page_answered(cx);
+                                        });
                                         let _ = cx.update(|cx| {
                                             crate::app::pending_actions::enqueue_live_page_hand_off(
                                                 &message,
@@ -420,6 +434,11 @@ impl NativeChatView {
                             surface.set_visible(true);
                         });
                         this.board.catch_up_page.surface = Some(surface);
+                        this.give_catch_up_backdrop(cx);
+                        this.keep_catch_up_backdrop(cx);
+                        if this.look_mut().wants_picture() {
+                            this.picture_new_page(cx);
+                        }
                     }
                     Err(error) => {
                         crate::support_logs::append_always(
@@ -431,10 +450,18 @@ impl NativeChatView {
                     }
                 }
                 cx.notify();
+                // The card may be drawn by the chat box's own host, which the line above leaves out:
+                // a browser slower than the card's growth then waited there for some other redraw.
+                this.redraw_deck(cx);
             });
         })
         .detach();
         None
+    }
+
+    /// The page on the card was answered from here: Catch up goes on once it leaves the Inbox.
+    fn catch_up_page_answered(&mut self, cx: &mut Context<Self>) {
+        self.invoke(json!({"type": "inboxCatchUp", "op": "sent"}), cx);
     }
 
     /// The page's "Ask for changes" (app/page_change_box.rs), from the page on screen only.
@@ -448,6 +475,7 @@ impl NativeChatView {
         if self.board.catch_up_page.hidden {
             return;
         }
+        self.catch_up_page_answered(cx);
         let machine_id = self
             .board
             .catch_up_page
@@ -512,6 +540,17 @@ impl NativeChatView {
         true
     }
 
+    /// Whether the page itself has the keyboard: the reader clicked into it.
+    pub(super) fn catch_up_page_has_keyboard(&self, cx: &gpui::App) -> bool {
+        (self.board.catch_up_page.surface.as_ref()).is_some_and(|page| page.read(cx).has_keyboard())
+    }
+
+    /// Whether the find bar or the "Ask for changes" box over the page is being typed in.
+    pub(super) fn catch_up_page_writes(&self, window: &Window, cx: &gpui::App) -> bool {
+        let page = &self.board.catch_up_page;
+        page.find.input_focused(window, cx) || page.change_box.has_keyboard(window, cx)
+    }
+
     /// Makes the find bar's field and gives it the keyboard when Cmd+F asked (from the chat's
     /// draw, which has the window).
     pub(super) fn sync_catch_up_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -559,7 +598,11 @@ impl NativeChatView {
         let surface = self.board.catch_up_page.surface.clone();
         let find = &mut self.board.catch_up_page.find;
         match command {
-            PageFindCommand::Close => find.close_to_page(surface.as_ref(), window, cx),
+            // The keyboard goes back to Catch up: the page has it only after a click in it.
+            PageFindCommand::Close => {
+                find.close(surface.as_ref(), cx);
+                self.take_catch_up_keys(window, cx);
+            }
             PageFindCommand::Next => {
                 find.navigate(true, surface.as_ref(), cx);
             }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Drives the page in headless Chrome over the DevTools protocol (no dependencies): waits in real time so the gxserver WebSocket can deliver, prints the page's console, and saves a screenshot.
 // usage: node shot.mjs <out.png> [--wait ms] [--timeout ms] [--size WxH] [--url url] [--click x,y]... [--wheel x,y,deltaY] [--type text] [--insert text] [--key Enter] [--shot mid.png]
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -134,9 +134,22 @@ pruneStaleProfiles();
 const binary = chromeBinary();
 const isHeadlessShell = basename(binary).toLowerCase().includes('headless');
 const profileDir = mkdtempSync(join(tmpdir(), 'gpui-web-shot-'));
+// On Linux Chrome draws with the CPU, so it takes a test slot (this waits, before the watchdog starts) and runs at low priority within the slot's limits, which `take` prints. agent-run.sh execs it: this child is Chrome itself.
+let limits = [];
+if (process.platform === 'linux') {
+  const slot = spawnSync(join(import.meta.dirname, '../../tooling/test-slot'), ['take', 'browser', '--pid', String(process.pid)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    encoding: 'utf8',
+  });
+  if (slot.status !== 0) throw new Error(`No test slot for Chrome: ${slot.error?.message ?? `test-slot ended with ${slot.status ?? slot.signal}`}`);
+  limits = slot.stdout.split(/\s+/).filter(Boolean);
+}
+const [program, ...programArgs] =
+  process.platform === 'linux' ? [join(import.meta.dirname, '../../tooling/agent-run.sh'), ...limits, binary] : [binary];
 const chrome = spawn(
-  binary,
+  program,
   [
+    ...programArgs,
     ...(isHeadlessShell ? ['--headless'] : ['--headless=new']),
     // Without these Chrome asks the macOS keychain for its "Chrome Safe Storage" key; where a sandbox blocks the keychain macOS shows a "Keychain Not Found" popup.
     '--use-mock-keychain',
@@ -260,12 +273,16 @@ try {
   await sleep(wait);
   const mouse = (type, x, y, button = 'left', extra = {}) =>
     send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1, pointerType: 'mouse', ...extra });
+  // CDXC:WebGpui 2026-12-24 WHY: headless Chrome on a busy computer can go half a minute without drawing a frame. The canvas then still has the layout it last drew, so a click on something that appeared since hits nothing, while the screenshot (which forces a frame) shows it there. Taking a one-pixel picture makes the page draw before the press; `requestAnimationFrame` does not, it waits for the same frame.
+  const drawFrame = () =>
+    send('Page.captureScreenshot', { format: 'jpeg', clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } });
   for (const [kind, value] of steps) {
     if (kind === 'click' || kind === 'rightclick' || kind === 'move') {
       const [x, y] = value.split(',').map(Number);
       await mouse('mouseMoved', x, y, 'none');
       await sleep(80);
       if (kind !== 'move') {
+        await drawFrame();
         const button = kind === 'click' ? 'left' : 'right';
         await mouse('mousePressed', x, y, button);
         await mouse('mouseReleased', x, y, button);

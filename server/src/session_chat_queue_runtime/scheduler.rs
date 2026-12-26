@@ -64,7 +64,7 @@ pub type SessionChatQueueWaker = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 /// Posts `(project, session, body)` to the notification bell when the session's head row has been
 /// stuck on a missing input box for five minutes (`INPUT_BOX_STUCK_AFTER_MS`), once per row.
-pub type SessionChatQueueStuckNotifier = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+pub type SessionChatQueueStuckNotifier = Arc<dyn Fn(&str, &str, &str, &str) + Send + Sync>;
 
 /// Reloads the agent of `(project, session)` for its head row `prompt` held on a missing input box
 /// (held_reload.rs); the scheduler awaits it under the session's delivery claim. Answers false when
@@ -147,8 +147,9 @@ struct NotedWait {
 struct StuckReport {
     /// The row's words.
     text: String,
-    /// The bell notification's body.
+    /// The full coordinator report and the shorter notification without a terminal excerpt.
     body: String,
+    visible: String,
     /// The cached screen the words quote.
     screen: Vec<String>,
 }
@@ -250,6 +251,9 @@ pub(crate) struct SessionChatTranscriptGate {
     /// When a negative (`None`) resolution last ran for `identity`, so callers polling every
     /// 2 seconds do not re-scan agent homes while a conversation still has no file on disk.
     negative_resolved_at: Option<std::time::Instant>,
+    /// The last `lifecycle` read, kept while the transcript file `(len, mtime)` and rewind
+    /// generation are unchanged so idle sessions skip global tail-cache locks and re-reads.
+    lifecycle: Option<CachedTranscriptLifecycle>,
     /// The last `tail` read, kept while the transcript file is unchanged.
     tail: Option<CachedTranscriptTail>,
 }
@@ -263,10 +267,19 @@ pub(crate) struct TranscriptTail {
     pub messages: Vec<crate::session_chat::SessionChatMessage>,
 }
 
+struct CachedTranscriptLifecycle {
+    path: PathBuf,
+    /// The file's length and modification time when it was read.
+    stamp: (u64, Option<std::time::SystemTime>),
+    rewinds: u64,
+    lifecycle: Option<crate::session_chat::SessionChatTurnLifecycle>,
+}
+
 struct CachedTranscriptTail {
     path: PathBuf,
     /// The file's length and modification time when it was read.
     stamp: (u64, Option<std::time::SystemTime>),
+    rewinds: u64,
     limit: usize,
     tail: TranscriptTail,
 }
@@ -279,14 +292,35 @@ impl SessionChatTranscriptGate {
     }
 
     /// The newest turn's lifecycle in the session's transcript, `None` without one.
+    /// Gated by `(len, mtime)` (and rewind generation) so unchanged transcripts cost one `stat`.
     #[track_caller]
     pub(crate) fn lifecycle(
         &mut self,
         session: &Value,
     ) -> Option<crate::session_chat::SessionChatTurnLifecycle> {
         let (transcript_agent, path) = self.resolve(session)?;
+        let stamp = std::fs::metadata(&path)
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+            .ok()?;
+        let rewinds = crate::session_chat_rewind_state::session_chat_pending_rewind_generation();
+        if let Some(cached) = self.lifecycle.as_ref() {
+            if cached.path == path && cached.stamp == stamp && cached.rewinds == rewinds {
+                return cached.lifecycle.clone();
+            }
+        }
+        if let Some(cached) = self.tail.as_ref() {
+            if cached.path == path && cached.stamp == stamp && cached.rewinds == rewinds {
+                self.lifecycle = Some(CachedTranscriptLifecycle {
+                    path,
+                    stamp,
+                    rewinds,
+                    lifecycle: cached.tail.lifecycle.clone(),
+                });
+                return cached.tail.lifecycle.clone();
+            }
+        }
         // No transcript on disk yet: agent hooks are the only signal, and they already said idle.
-        match read_session_chat_tail_page(
+        let lifecycle = match read_session_chat_tail_page(
             transcript_agent,
             &path,
             SESSION_CHAT_QUEUE_LIFECYCLE_TAIL_LIMIT,
@@ -295,8 +329,15 @@ impl SessionChatTranscriptGate {
         .as_deref()
         {
             Ok(SessionChatTailPage::Page { lifecycle, .. }) => lifecycle.clone(),
-            _ => None,
-        }
+            _ => return None,
+        };
+        self.lifecycle = Some(CachedTranscriptLifecycle {
+            path,
+            stamp,
+            rewinds,
+            lifecycle: lifecycle.clone(),
+        });
+        lifecycle
     }
 
     /// The newest `limit` messages and the newest turn's lifecycle, read again only when the
@@ -308,8 +349,12 @@ impl SessionChatTranscriptGate {
         let stamp = std::fs::metadata(&path)
             .map(|metadata| (metadata.len(), metadata.modified().ok()))
             .ok()?;
+        let rewinds = crate::session_chat_rewind_state::session_chat_pending_rewind_generation();
         let fresh = self.tail.as_ref().is_some_and(|cached| {
-            cached.path == path && cached.stamp == stamp && cached.limit == limit
+            cached.path == path
+                && cached.stamp == stamp
+                && cached.rewinds == rewinds
+                && cached.limit == limit
         });
         if !fresh {
             let tail = match read_session_chat_tail_page(transcript_agent, &path, limit, None)
@@ -325,9 +370,16 @@ impl SessionChatTranscriptGate {
                 },
                 _ => return None,
             };
+            self.lifecycle = Some(CachedTranscriptLifecycle {
+                path: path.clone(),
+                stamp,
+                rewinds,
+                lifecycle: tail.lifecycle.clone(),
+            });
             self.tail = Some(CachedTranscriptTail {
                 path,
                 stamp,
+                rewinds,
                 limit,
                 tail,
             });
@@ -1009,10 +1061,20 @@ impl SessionChatQueueRuntime {
         (Tab, `--queue`, answers with the setting on) still waits for the turn to end: the
         2026-09-04 "one attention" rule above is narrowed to rows queued on purpose.
         */
-        let working = !prompt_waits && presentation_activity(&session, generated_at) == "working";
+        // CDXC:SessionChat 2026-12-24 WHY: a chat counts as working everywhere while its subagents run (the 2026-09-28 DECISION in presentation/session_attributes.rs), and this gate read that status, so a row for the next stop also waited through every stop the lead made meanwhile. A coordinator that always has background agents held eight of the user's answers for up to four hours under "Delivers when the current reply ends.", though its replies had ended many times. Only the queue looks at the lead's own turn; the status stays as decided.
+        let background_only = !prompt_waits && only_background_work_runs(&session, generated_at);
+        let working = !prompt_waits
+            && !background_only
+            && presentation_activity(&session, generated_at) == "working";
         if !gateway_idle
             && !agent_gone
-            && !(working && startup_composer_ready && (!acp_session || acp_mid_turn_ready))
+            // A row a restart cut off reads the transcript before it goes (`deliver_once`), which
+            // may not have a message the agent still holds for the end of its turn.
+            && !(working
+                && startup_composer_ready
+                && !head.after_restart
+                && (!acp_session || acp_mid_turn_ready))
+            && !background_only
             && (prompt_waits || !session_chat_queue_activity_is_deliverable(&session, generated_at))
         {
             self.reset_gate(key);
@@ -1172,8 +1234,10 @@ impl SessionChatQueueRuntime {
             if self.composer_holds.screen_read_due(key, &head.id, now) {
                 (self.compacting_refresher)(project_id, session_id, composer_agent.as_deref());
             }
-            // Every gate above has passed, so the agent is idle by every other signal.
+            // Every gate above has passed, so the agent is idle by every other signal, except
+            // that its subagents may still run, which a reload would end.
             if waited >= INPUT_BOX_RELOAD_AFTER_MS
+                && !background_only
                 && self.claim_input_box_reload(key, &head.id, now)
             {
                 return reload(head);
@@ -1510,6 +1574,22 @@ pub(crate) fn session_chat_queue_activity_is_deliverable(
         }
         _ => false,
     }
+}
+
+/// Whether the agent's own turn is over and only work it left running makes the session `working`:
+/// its subagents, or background tasks its Stop listed. A message sent now starts its next turn.
+fn only_background_work_runs(session: &Value, generated_at: &str) -> bool {
+    presentation_activity(session, generated_at) == "working"
+        && !crate::session_chat_model_selection::agent_turn_running(session, generated_at)
+        && {
+            let activity = session.pointer("/runtimeSettings/agentActivity");
+            let stored = activity
+                .and_then(|activity| activity.get("activity"))
+                .and_then(Value::as_str);
+            stored != Some("attention")
+                || (is_turn_complete_attention(activity)
+                    && crate::agents::session_chat_prompt_setting(session).is_none())
+        }
 }
 
 /// CDXC:SessionChat 2026-11-07 WHY: GitHub #479: the queue read the session's activity, and

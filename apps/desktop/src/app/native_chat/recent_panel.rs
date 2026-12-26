@@ -5,7 +5,7 @@
 //! chat core's (gx-chat-core extras/recent_answers.rs, with the user's decision).
 
 use super::chat_text_look::{PROSE_LINE_HEIGHT, PROSE_SIZE};
-use super::dock_ask_modal::{PANEL_PAD_X, TEXT_LEAD, title_markdown};
+use super::dock_ask_modal::{PANEL_PAD_X, title_markdown};
 use super::{appearance::ChatAppearance, state::NativeChatView, transcript::text};
 use crate::app::native_chat::cursor::ChatCursor as _;
 use gpui::prelude::FluentBuilder as _;
@@ -28,7 +28,7 @@ const DONE_GREEN: u32 = 0x2fa865;
 /// to-do, an approval) in green, a denied approval's red shield as before (Q414 B, the decision
 /// in gx-chat-core extras/recent_answers.rs).
 /// A Recent row's mark, shared by its row and the card it opens so the two always match
-/// (CDXC:Coordinators 2026-12-15 in work_cards.rs `dock_row_mark`).
+/// (CDXC:Coordinators 2026-12-15 in work_cards/look.rs `dock_row_mark`).
 pub(super) fn recent_row_mark(row: &Value, p: &ChatAppearance) -> (&'static str, gpui::Hsla) {
     if text(row, "kind") == "finished" {
         super::work_cards::status_look("finished", p)
@@ -154,14 +154,14 @@ impl NativeChatView {
                 cx.stop_propagation();
                 this.open_recent_row(&clicked, window, cx);
             }))
-            // Right-click: the row's menu with Mark as unread, as in the Inbox's Recent drawer.
-            .when(row["markUnread"].is_object(), |el| {
+            // Right-click: the row's menu, as in the Inbox's Recent drawer.
+            .when(!Self::row_menu(row).is_empty(), |el| {
                 let menu_row = row.clone();
                 el.on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        let rows = this.row_menu(&menu_row, cx);
+                        let rows = Self::row_menu(&menu_row);
                         this.show_dock_row_menu(rows, event.position, window, cx);
                     }),
                 )
@@ -253,9 +253,10 @@ impl NativeChatView {
             1 => "1 answer".to_string(),
             n => format!("{n} answers"),
         };
-        let band = self.panel_band(count, None, p, cx);
-        let title_line = PROSE_LINE_HEIGHT + 3.0;
         let (done_icon, done_color) = super::work_cards::status_look("finished", p);
+        let mark = Self::panel_mark(done_icon, done_color, "", p);
+        let band = self.panel_band(Some(mark), count, None, p, cx);
+        let title_line = PROSE_LINE_HEIGHT + 3.0;
         let head = div()
             .flex()
             .flex_col()
@@ -265,26 +266,13 @@ impl NativeChatView {
             .pb(px(10.0 * s))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0 * s))
-                    .child(
-                        svg()
-                            .path(done_icon)
-                            .flex_shrink_0()
-                            .size(px(14.0 * s))
-                            .text_color(done_color),
-                    )
-                    .child(
-                        div()
-                            .id("recent-history-title")
-                            .role(gpui::Role::Heading)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_size(px((PROSE_SIZE + 2.0) * s))
-                            .line_height(px(title_line * s))
-                            .text_color(p.strengthened(p.prose))
-                            .child("Answered in the last 24 hours"),
-                    ),
+                    .id("recent-history-title")
+                    .role(gpui::Role::Heading)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px((PROSE_SIZE + 2.0) * s))
+                    .line_height(px(title_line * s))
+                    .text_color(p.strengthened(p.prose))
+                    .child("Answered in the last 24 hours"),
             )
             .child(
                 div()
@@ -418,7 +406,7 @@ impl NativeChatView {
         let (icon, color) = recent_row_mark(row, p);
         let read_only = &row["readOnly"];
         let age = text(row, "age");
-        // The core's age is "now", "5m", "2h", "yesterday" or "3d": only a duration takes "ago".
+        // The core's age is "now", "5m", "26h" or "3d": only a duration takes "ago".
         // A seen status says "Seen" (gx-chat-core `settledWord`).
         let word = Some(text(row, "settledWord"))
             .filter(|word| !word.is_empty())
@@ -453,24 +441,42 @@ impl NativeChatView {
                 }))
                 .into_any_element()
         });
-        let band = self.panel_band(status, back, p, cx);
+        let mark = Self::panel_mark(icon, color, &text(row, "availability"), p);
+        // Its ⋯, for the one thing that is not on the card itself.
+        let more = (!text(row, "detailsBody").is_empty()).then(|| {
+            let menu_row = row.clone();
+            crate::app::window::page_controls::control_button(
+                "recent-answer-more",
+                "titlebar/dots.svg",
+                "More actions",
+                crate::app::window::page_controls::ControlGlass::for_theme(p.light),
+            )
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    let rows = this.opened_row_menu(&menu_row);
+                    this.show_dock_row_menu(rows, event.position(), window, cx);
+                }),
+            )
+            .into_any_element()
+        });
+        let controls = (back.is_some() || more.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .children(back)
+                .children(more)
+                .into_any_element()
+        });
+        let band = self.panel_band(Some(mark), status, controls, p, cx);
         let title_line = PROSE_LINE_HEIGHT + 3.0;
         let body = p.strengthened(p.prose);
         let head = div()
             .flex()
             .flex_shrink_0()
-            .items_start()
-            .gap(px(10.0 * s))
             .px(px(PANEL_PAD_X * s))
             .pb(px(10.0 * s))
-            .child(
-                div()
-                    .h(px(title_line * s))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .child(svg().path(icon).size(px(14.0 * s)).text_color(color)),
-            )
             .child(
                 div()
                     .id("recent-answer-title")
@@ -521,13 +527,9 @@ impl NativeChatView {
                 cx,
             ));
         }
-        let availability = text(row, "availability");
-        if !availability.is_empty() {
-            column = column.child(Self::status_availability_badge(&availability, p));
-        }
         let details_body = text(row, "detailsBody");
-        if !details_body.is_empty() {
-            column = column.child(self.status_details_fold(
+        if !details_body.is_empty() && self.board.dock_modal_for_agents {
+            column = column.child(self.for_agents_box(
                 &key,
                 &details_body,
                 row["realDetailsBody"].as_str(),
@@ -625,7 +627,6 @@ impl NativeChatView {
                 self.status_action_button(
                     &format!("recent-answer:{key}:action"),
                     &row["statusAction"],
-                    None,
                     p,
                     cx,
                 )
@@ -734,8 +735,7 @@ impl NativeChatView {
                         .child(
                             div()
                                 .relative()
-                                .pl(px((PANEL_PAD_X + TEXT_LEAD) * s))
-                                .pr(px(PANEL_PAD_X * s))
+                                .px(px(PANEL_PAD_X * s))
                                 .pb(px(16.0 * s))
                                 .child(column)
                                 .child(measure(1, measured.clone())),

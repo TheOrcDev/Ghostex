@@ -221,7 +221,7 @@ impl GhostexGpuiApp {
             return;
         };
         let mode = crate::TitlebarMode::Extension(extension_id);
-        if self.active_mode == mode {
+        if self.active_mode == mode && !self.islands_on() {
             self.focus_project_editor_surface(mode, window, cx);
             return;
         }
@@ -311,7 +311,7 @@ impl GhostexGpuiApp {
         }
         let sidebar_action = |action: &str| json!({"type": "sidebarAction", "action": action});
         match key {
-            "search" => self.dispatch_native_sidebar_ui(sidebar_action("sessions"), cx),
+            "search" => self.dispatch_native_sidebar_ui(sidebar_action("search"), cx),
             "commands" => self
                 .dispatch_native_sidebar_ui(sidebar_action(ghostex_gx_core::COMMANDS_ACTION), cx),
             "mainHub" => self.handle_native_sidebar_action(
@@ -368,6 +368,23 @@ impl GhostexGpuiApp {
         }
     }
 
+    pub(crate) fn sidebar_rail_hovered(&self) -> bool {
+        self.sidebar_rail.fold.rail_hovered
+    }
+
+    /// The pointer left the rail or the column.
+    pub(crate) fn sidebar_rail_reveal_left(&mut self, cx: &mut gpui::Context<Self>) {
+        self.sidebar_rail.reveal_held = false;
+        self.sidebar_rail_reveal_hover(None, cx);
+    }
+
+    /// Nothing floats out until the pointer has left what it is on.
+    pub(crate) fn hold_sidebar_rail_reveal(&mut self) {
+        self.sidebar_rail.reveal_held = true;
+        self.sidebar_rail.reveal_generation += 1;
+        self.sidebar_rail.reveal_half = None;
+    }
+
     /// The pointer is on the rail's top half (`Some(true)`), its bottom half (`Some(false)`) or
     /// off it (`None`, also on a press). Resting `RAIL_REVEAL_DWELL` on a half while the sidebar is
     /// hidden floats out what the left edge's same half does (`floating_reveal_edge_want`).
@@ -392,7 +409,8 @@ impl GhostexGpuiApp {
         let Some(half) = top_half else {
             return;
         };
-        if !self.sidebar_layout_collapsed()
+        if self.sidebar_rail.reveal_held
+            || !self.sidebar_layout_collapsed()
             || self.floating_reveal.panel.is_some()
             || self.sidebar_rail_holds_reveal()
         {
@@ -402,7 +420,8 @@ impl GhostexGpuiApp {
         cx.spawn(async move |app, cx| {
             cx.background_executor().timer(RAIL_REVEAL_DWELL).await;
             let _ = app.update(cx, |app, cx| {
-                if app.sidebar_rail.reveal_generation != generation
+                if app.sidebar_rail.reveal_held
+                    || app.sidebar_rail.reveal_generation != generation
                     || app.sidebar_rail.reveal_half != Some(half)
                     || !app.sidebar_layout_collapsed()
                     || app.floating_reveal.panel.is_some()

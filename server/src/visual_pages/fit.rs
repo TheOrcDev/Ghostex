@@ -41,7 +41,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html:not([data-gx-app]) :is(gx-page,gx-questions):not([hidden],[data-gx-seen]){display:grid}
 :where(gx-page,gx-questions,html:not([data-gx-app])>body:not(:has(gx-page,gx-questions:not([data-gx-seen])))) :where(img,video,canvas){max-width:100%;height:auto}
 .gx-send-status{flex:1 1 0}
-.gx-skip-all,.gx-ask-changes{flex:none}
+.gx-ask-changes{flex:none}
 .gx-send-button{flex:0 1 auto;min-width:0}
 .gx-send-button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gx-fit-nowrap{white-space:nowrap!important;flex-shrink:0!important}
@@ -69,7 +69,7 @@ html:not([data-gx-app])>body:not(:has(gx-page,gx-questions:not([data-gx-seen])))
 gx-question{padding:12px 12px 12px}
 .gx-choice{gap:10px;padding:10px}
 .gx-send{gap:8px;padding:10px 12px}
-.gx-skip-all,.gx-ask-changes,.gx-send-button{padding:0 10px}
+.gx-ask-changes,.gx-send-button{padding:0 10px}
 [data-question][data-choice]:not(h1,h2,h3,h4,h5,h6){padding:10px}
 :where([data-question][data-choice]:not(h1,h2,h3,h4,h5,h6)){max-width:calc(100% - 24px)}
 }
@@ -79,6 +79,25 @@ gx-question{padding:12px 12px 12px}
 /// after pictures and fonts load, and whenever the window's width changes, each time from a clean
 /// page: what it changed the last time is put back first.
 pub(super) const FIT_SCRIPT: &str = r##"<script>(function(){
+/* CDXC:SessionChat 2026-12-26 WHY:
+   User: "When I open a live page on the phone app, so the HTML appears and it's like very narrow on the left for a while, for like two seconds and then it like expands to fill the whole width". Until the fit below has run (once the whole page has arrived) one wide table is enough for Android's web view to zoom the page out, unless the page's viewport line forbids it; many pages' own line only says `width=device-width`. So the line is completed as the parser reads it, before anything is laid out. A page that asks for another width keeps it. */
+(function(){
+  function complete(m){
+    var parts=(m.getAttribute("content")||"").split(/[,;]/).map(function(p){return p.trim();}).filter(Boolean);
+    function has(key){return parts.some(function(p){return p.split("=")[0].trim().toLowerCase()===key;});}
+    if(has("width")&&!parts.some(function(p){return /^width\s*=\s*device-width$/i.test(p);}))return;
+    var before=parts.length;
+    if(!has("width"))parts.push("width=device-width");
+    if(!has("initial-scale"))parts.push("initial-scale=1");
+    if(!has("minimum-scale"))parts.push("minimum-scale=1");
+    if(parts.length>before)m.setAttribute("content",parts.join(", "));
+  }
+  function all(){Array.prototype.forEach.call(document.querySelectorAll('meta[name="viewport" i]'),complete);}
+  all();
+  if(document.readyState!=="loading")return;
+  var seen=new MutationObserver(all);seen.observe(document.documentElement,{childList:true,subtree:true});
+  document.addEventListener("DOMContentLoaded",function(){seen.disconnect();all();});
+})();
 var MARK="data-gx-fit",PHONE=640,CHIP_CHARS=24,lastWidth=-1,queued=0,running=false,watched=new WeakSet();
 var report={width:0,autoColumn:false,stacked:[],widened:[],nowrap:[],scroll:[],overflow:[]};
 window.__ghostexFit=report;
@@ -88,7 +107,7 @@ function name(e){var s=e.tagName.toLowerCase(),c=typeof e.className==="string"?e
 function said(e){var t=(e.textContent||"").replace(/\s+/g," ").trim();return t.length>40?t.slice(0,39)+"…":t;}
 function entry(e){return{element:name(e),text:said(e)};}
 /* The kit's own parts already fit; only the page's own markup is fitted. */
-function kitOwned(e){return !!(e.closest&&e.closest("gx-question,.gx-send,.gx-bar-panels,.gx-end,.gx-change-drawer,.gx-theme-switch,#gx-tip,#gx-layout-notice,#gx-answered,.gx-outside-bar,.gx-seg,.gx-tally,.gx-tally-room"));}
+function kitOwned(e){return !!(e.closest&&e.closest("gx-question,.gx-send,.gx-bar-panels,.gx-float,.gx-change-drawer,.gx-theme-switch,#gx-tip,#gx-who,#gx-who-shade,#gx-used,#gx-layout-notice,#gx-answered,.gx-outside-bar,.gx-seg,.gx-tally,.gx-tally-room"));}
 function undo(){
   Array.prototype.forEach.call(document.querySelectorAll("["+MARK+"]"),function(e){
     if(e.getAttribute(MARK)==="wrap"){var child=e.firstElementChild;if(child)e.replaceWith(child);else e.remove();return;}

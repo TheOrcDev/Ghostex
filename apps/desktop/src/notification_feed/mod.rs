@@ -262,7 +262,7 @@ pub(crate) struct GpuiNotificationFeedItem {
     /// The icon the sidebar draws for the row's computer, after the row's title; `None` with only
     /// this computer. The app fills it as it hands the feed to the panel
     /// (`notification_feed_for_panel`), since the marks live in its store.
-    pub(crate) computer_icon: Option<&'static str>,
+    pub(crate) computer_icon: Option<crate::app::window::native_modal_kit::ComputerGlyph>,
     pub(crate) id: String,
     pub(crate) project_id: String,
     pub(crate) session_id: String,
@@ -802,13 +802,30 @@ impl GhostexGpuiApp {
     }
 
     /// The feed as the panel draws it: each row carries its computer's icon, the one its sidebar
-    /// row ends with (`notification_computer_icon`).
+    /// row ends with (`notification_computer_icon`), and a coordinator's row the coordinator icon.
     pub(crate) fn notification_feed_for_panel(
         &self,
         mut feed: GpuiNotificationFeedState,
     ) -> GpuiNotificationFeedState {
         for item in &mut feed.items {
             item.computer_icon = self.notification_computer_icon(&item.machine);
+            let key = ghostex_gx_core::SessionKey {
+                machine: item.machine.clone(),
+                project_id: item.project_id.clone(),
+                session_id: item.session_id.clone(),
+            };
+            let coordinator =
+                self.gx_store
+                    .core
+                    .presentation()
+                    .session(&key)
+                    .is_some_and(|session| {
+                        session.coordinator_role.as_deref() == Some("coordinator")
+                            && !session.is_chief
+                    });
+            if coordinator {
+                item.agent_name = Some(crate::app::helpers::COORDINATOR_AGENT_ICON.to_string());
+            }
         }
         feed
     }
@@ -846,6 +863,17 @@ impl GhostexGpuiApp {
         cx: &mut gpui::Context<Self>,
     ) {
         self.toggle_gpui_titlebar_notifications_popup_at(None, window, cx);
+    }
+
+    /// Opens the Notifications dropdown, or leaves it open.
+    pub(crate) fn show_gpui_notifications_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !self.titlebar_popup_menu_open(GpuiTitlebarPopupKind::Notifications) {
+            self.toggle_gpui_titlebar_notifications_popup(window, cx);
+        }
     }
 
     /// Toggles the Notifications dropdown hanging from `anchor` (a clicked bell's own bounds, the

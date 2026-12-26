@@ -110,6 +110,14 @@ impl MachinePresentation {
         }
     }
 
+    /// The daemon numbered its rows for Manual, so a Session order nobody saved is Manual there
+    /// (server/src/session_order_start.rs).
+    pub fn manual_order_ready(&self) -> bool {
+        self.loaded()
+            .and_then(|loaded| loaded.capabilities.as_ref())
+            .is_some_and(|capabilities| capabilities.manual_session_order)
+    }
+
     pub fn side_state(&self) -> &SideState {
         &self.side
     }
@@ -138,6 +146,19 @@ impl MachinePresentation {
         project_id: &str,
     ) -> Option<&BTreeMap<String, PendingSession>> {
         self.overlays.pending_sessions.project(project_id)
+    }
+
+    pub(super) fn loaded_project_mut(
+        &mut self,
+        project_id: &str,
+    ) -> Option<&mut ghostex_gx_protocol::PresentationProject> {
+        let PresentationState::Loaded(loaded) = &mut self.state else {
+            return None;
+        };
+        loaded
+            .projects
+            .iter_mut()
+            .find(|project| project.project_id == project_id)
     }
 
     pub fn is_project_hidden(&self, project_id: &str) -> bool {

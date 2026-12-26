@@ -392,6 +392,10 @@ pub async fn run_gxserver_foreground(
         version,
         zmx_title_observers: Arc::new(Mutex::new(HashMap::new())),
     });
+    // Before anything reads a Live page's owner: a moved chat's pages name it by its old ref.
+    if let Ok(db) = open_gxserver_database(&paths) {
+        crate::no_project::moved_refs::load_at_start(&db, &metadata.server_id);
+    }
     crate::audit::install_notifier(state.clone());
     // Canvas boards become drawings before the Community Canvas extension is removed
     // (extensions/canvas_migration.rs). Off the startup path: it may read many boards.
@@ -458,7 +462,14 @@ pub async fn run_gxserver_foreground(
     };
     // Restore saved Agent access vetoes before accepting any requests.
     crate::connected_computers::pairs::restore(&state.paths, &state.metadata.server_id);
+    crate::connected_computers::mesh::use_helpers(state.tailcat_runtime.clone());
     crate::connected_computers::mesh::restore(&state.paths, &state.metadata.server_id);
+    crate::connected_computers::mesh::use_phones(crate::remote_access::mesh_phones::Tools {
+        paths: state.paths.clone(),
+        tailcat: state.tailcat_runtime.clone(),
+        tokens: state.device_api_tokens.clone(),
+        security: state.security.clone(),
+    });
     let loopback_v6_listener = match bind_loopback_ipv6_twin(address).await {
         Some(Ok(listener)) => Some(listener),
         Some(Err(error)) => {
@@ -563,6 +574,8 @@ pub async fn run_gxserver_foreground(
     if let Ok(db) = open_gxserver_database(&paths) {
         crate::project_git_remote::seed_project_git_remote_cache_from_db(&db);
     }
+    // Which project is which depends on those origins, and no chat may start before it.
+    crate::flow_lanes::keep_spaces_at_startup(&paths, &metadata.server_id);
     // Every coordinator's old setup moves into the shared one before any request can read it
     // (coordinators/settings.rs `migrate_shared_setup`, its only caller).
     if let Err(error) = open_gxserver_database(&paths)
@@ -576,6 +589,30 @@ pub async fn run_gxserver_foreground(
         let _ = logger.log(GxserverLogInput {
             level: crate::logging::LogLevel::Warn,
             event: "coordinatorSetupMigrationFailed".to_string(),
+            server_id: Some(metadata.server_id.clone()),
+            request_id: None,
+            client: None,
+            duration_ms: None,
+            error: Some(error),
+            details: None,
+        });
+    }
+    // Manual session order starts from the order the list showed, before anything reads the rows
+    // (session_order_start.rs).
+    if let Err(error) = open_gxserver_database(&paths)
+        .map_err(|error| error.to_string())
+        .and_then(|db| {
+            crate::session_order_start::number_sessions_at_startup(
+                &paths,
+                &db,
+                metadata.server_id.as_str(),
+            )
+            .map_err(|error| error.message)
+        })
+    {
+        let _ = logger.log(GxserverLogInput {
+            level: crate::logging::LogLevel::Warn,
+            event: "manualSessionOrderStartFailed".to_string(),
             server_id: Some(metadata.server_id.clone()),
             request_id: None,
             client: None,
@@ -653,6 +690,7 @@ pub async fn run_gxserver_foreground(
     coordinator_runtime::start_coordinator_runtime(state.clone());
     lead_runtime::start_lead_runtime(state.clone());
     subworker_runtime::start_subworker_runtime(state.clone());
+    finished_worker_runtime::start_finished_worker_runtime(state.clone());
     session_stall_runtime::start_session_stall_runtime(state.clone());
     network_status_runtime::start_network_status_runtime(state.clone());
     autopilot_runtime::start_autopilot_runtime(state.clone());
@@ -682,6 +720,8 @@ pub async fn run_gxserver_foreground(
     crate::session_needs_you::resume_approvals(state.clone());
     // The branch chip of every open chat follows its folder's branch (session_branch_change.rs).
     crate::session_branch_change::start_branch_watch(state.clone());
+    // Chats on their way to a project when gxserver stopped (no_project/after_turn.rs).
+    crate::no_project::resume_moves(state.clone());
     /*
     CDXC:SessionChat 2026-08-21:
     The queue scheduler is built HERE rather than beside the other runtimes
@@ -806,9 +846,6 @@ pub async fn run_gxserver_foreground(
     let worktree_branch_rename_task = spawn_worktree_branch_rename_task(&state);
     // A coordinator's merged threads cleaned up by themselves (work_cleanup_threads.rs).
     let work_auto_cleanup_task = super::work_cleanup_threads::spawn_work_auto_cleanup_task(&state);
-    // Threads marked done by themselves, closed once nothing is left in them.
-    let finished_thread_close_task =
-        super::finished_thread_close::spawn_finished_thread_close_task(&state);
     let session_chat_follower_sync_task = spawn_session_chat_follower_sync_task(&state);
     let session_chat_fleet_status_task =
         crate::session_chat_fleet_status::spawn_fleet_status_task(&state);
@@ -890,11 +927,8 @@ pub async fn run_gxserver_foreground(
             tokio::task::spawn_blocking(|| {
                 // App copies session daemons ran from that no daemon runs from any more. See zmx/session_host.rs.
                 crate::zmx::remove_unused_session_hosts();
-                // macOS registers those copies again whenever a session asks for a protected folder; keep them out of Open With.
-                crate::zmx::watch_session_host_registrations();
             });
             crate::chat_search::start_with_gxserver(&deferred_state);
-            crate::flow_agent::start_with_gxserver(&deferred_state);
             let lanes_state = deferred_state.clone();
             tokio::task::spawn_blocking(move || {
                 crate::flow_lanes::drop_gone_chats(&lanes_state);
@@ -977,7 +1011,6 @@ pub async fn run_gxserver_foreground(
     project_metadata_refresh_task.abort();
     worktree_branch_rename_task.abort();
     work_auto_cleanup_task.abort();
-    finished_thread_close_task.abort();
     session_chat_follower_sync_task.abort();
     session_chat_fleet_status_task.abort();
     session_chat_async_question_status_task.abort();

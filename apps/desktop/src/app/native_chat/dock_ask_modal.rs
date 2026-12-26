@@ -1,10 +1,10 @@
-//! A dock row's ask in a floating panel over the chat (work_cards.rs `dock_row`), opened the way a
+//! A dock row's ask in a floating panel over the chat (work_cards/ `dock_row`), opened the way a
 //! Ghostex page opens from the chat: a window of its own over the main window, with the page
 //! window's look (window/visual_page_modal.rs): its 36pt top band that moves the window with the
 //! round glass controls in its corners, and edges that resize it. Its surface is the frosted glass
 //! of the form dialogs under window glass (the Rename dialog's), the page's top colour without. The chat stays drawn behind it, whole.
 //!
-//! In it: the row's mark and title whole, its age, the work it belongs to, its whole Markdown
+//! In it: the row's mark, status pill and age in the band, its title whole, the work it belongs to, its whole Markdown
 //! description and where it stands, then its item pills and threads at the left of its answers
 //! (the recommended one starred) and Reply after a divider, or its Open / Reply when it has no
 //! answers. The ⋯ in the band holds the row's other actions (Show in chat, Dismiss, Snooze, Copy
@@ -29,13 +29,14 @@
 //! the same ask in a sheet (apps/mobile/app/src/chat/native/cards/WorkCards.tsx `DockRow`).
 //!
 //! CDXC:Coordinators 2026-11-16 DECISION:
-//! User, of the dock's question pop-up drawn as a near-opaque black panel: "make this more transparent like we did for other parts of the app pls it's not good now. the rename one is good example". Under window glass the panel takes the Rename dialog's material: its window blurs what is behind it and it paints only the app's frosted fill (`ChatAppearance::menu_surface`, the same `frosted_menu_fill` the form dialogs use) over that blur, in dark and light. It no longer paints the opaque page-top colour with the wallpaper and tint over it, which hid the blur. Glass off keeps the solid page colour.
+//! User, of the dock's question pop-up drawn as a near-opaque black panel: "make this more transparent like we did for other parts of the app pls it's not good now. the rename one is good example". Under window glass the panel takes the Rename dialog's material: its window blurs what is behind it and it paints only the app's frosted fill (`card_glass`, helpers/frozen_glass.rs, the same `frosted_menu_fill` coverage the form dialogs use) over that blur, in dark and light. On Linux and Windows the blur is a picture of the app taken as the panel opens (CDXC:AppModal 2026-12-26 there). It no longer paints the opaque page-top colour with the wallpaper and tint over it, which hid the blur. Glass off keeps the solid page colour.
 
 use super::chat_text_look::{PROSE_LINE_HEIGHT, PROSE_SIZE};
 use super::work_cards::OPENED_ROW_GAP;
 use super::{appearance::ChatAppearance, state::NativeChatView, transcript::text};
+use crate::app::helpers::CardGlass;
 use crate::app::native_chat::cursor::ChatCursor as _;
-use crate::app::window::page_band_geometry::{CONTROL_INSET, TOP_BAND_HEIGHT};
+use crate::app::window::page_band_geometry::{CONTROL_INSET, CONTROL_SIZE, TOP_BAND_HEIGHT};
 use crate::app::window::page_controls::{ControlGlass, control_button};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -56,11 +57,9 @@ pub(super) const THEN_CLOSE: &str = "dockAskModalThen";
 pub(super) const PANEL_WIDTH: f32 = 680.0;
 const PANEL_OPEN_HEIGHT: f32 = 420.0;
 /// The shortest it fits itself to, and the most of the main window's height it takes.
-const PANEL_MIN_HEIGHT: f32 = 200.0;
+const PANEL_MIN_HEIGHT: f32 = 120.0;
 const PANEL_MAX_SHARE: f32 = 0.85;
 pub(super) const PANEL_PAD_X: f32 = 20.0;
-/// The text's indent under the title, past the mark.
-pub(super) const TEXT_LEAD: f32 = 24.0;
 
 /// The panel's colours with window glass off (window/visual_page_modal/glass.rs).
 #[cfg(not(ghostex_web))]
@@ -70,11 +69,13 @@ const PAGE_TOP_DARK: u32 = 0x131313;
 #[cfg(ghostex_web)]
 const PAGE_TOP_LIGHT: u32 = 0xf0f0f0;
 
-/// A menu's rows with each command wrapped in `THEN_CLOSE`, a submenu's (Snooze's lengths) too.
+/// A menu's rows with each command wrapped in `THEN_CLOSE`, a submenu's (Snooze's lengths) too. For
+/// agents shows its text on the panel, which stays.
 pub(super) fn wrap_menu_rows(rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter()
         .map(|mut row| {
-            if row["command"].is_object() {
+            if row["command"].is_object() && row["command"]["type"] != super::work_cards::FOR_AGENTS
+            {
                 row["command"] = json!({ "type": THEN_CLOSE, "command": row["command"].take() });
             }
             if let Some(children) = row["children"].as_array().cloned() {
@@ -90,6 +91,12 @@ pub(super) fn wrap_menu_rows(rows: Vec<Value>) -> Vec<Value> {
 fn fitted_height(natural: f32, main_height: f32) -> f32 {
     let most = (main_height * PANEL_MAX_SHARE).max(PANEL_MIN_HEIGHT);
     natural.clamp(PANEL_MIN_HEIGHT, most)
+}
+
+/// The band's height: the page window's, grown only when a large chat zoom makes the status pill
+/// (21pt tall, on the round controls' centre line) reach below it.
+fn band_height(scale: f32) -> f32 {
+    TOP_BAND_HEIGHT.max(CONTROL_INSET + CONTROL_SIZE / 2.0 + 10.5 * scale + 2.0)
 }
 
 /// Rough upfront height for `row` at `width` (scaled px), so the window opens already close to (or
@@ -111,16 +118,11 @@ fn estimated_panel_height(row: &Value, width: f32, scale: f32, main_height: f32)
     };
     let unscaled_width = (width / scale).max(320.0);
     let title_line = PROSE_LINE_HEIGHT + 3.0;
-    let title_col = unscaled_width - 2.0 * PANEL_PAD_X - 24.0;
-    let title_lines = wrapped_lines(&text(row, "title"), 7.8, title_col).max(1.0);
-    let meta_height = if text(row, "availability").is_empty() {
-        0.0
-    } else {
-        title_line + 4.0
-    };
-    let head = TOP_BAND_HEIGHT + (meta_height + title_lines * title_line + 10.0) * scale;
+    // The title and the text share the panel's full width.
+    let body_col = unscaled_width - 2.0 * PANEL_PAD_X;
+    let title_lines = wrapped_lines(&text(row, "title"), 7.8, body_col).max(1.0);
+    let head = band_height(scale) + (title_lines * title_line + 10.0) * scale;
 
-    let body_col = unscaled_width - 2.0 * PANEL_PAD_X - TEXT_LEAD;
     let mut body_unscaled = 0.0;
     let has_chips = row["waitedBy"].is_array()
         || row["chips"]
@@ -225,6 +227,8 @@ struct DockAskPanel {
     fit_attempts: Rc<Cell<u8>>,
     /// The Windows DWM border colour applied when the panel reveals.
     border: gpui::Rgba,
+    /// The app behind the panel, blurred as it opened; none where the system blurs behind it.
+    frozen: Option<crate::app::helpers::FrozenGlass>,
     /// The main window's height when the panel opened, which caps how tall it fits itself.
     main_height: f32,
     _chat: Subscription,
@@ -343,27 +347,53 @@ impl Render for DockAskPanel {
         let held = self.hold.get() == crate::app::window::popup_frame::PopupHold::Held;
         #[cfg(all(target_os = "macos", not(ghostex_web)))]
         if !held {
-            crate::app::helpers::apply_frosted_menu_blur(window);
+            let light = crate::app::helpers::chrome_uses_light_appearance();
+            crate::app::helpers::apply_card_blur(window, light);
         }
         let measured = self.measured.clone();
         let content = self.chat.update(cx, |chat, cx| {
             let glass = crate::app::helpers::window_glass_active_for(chat.main_window);
-            let p = ChatAppearance::current(&chat.snapshot).on_window_glass(glass);
+            let mut p = ChatAppearance::current(&chat.snapshot).on_window_glass(glass);
+            if glass {
+                p.muted = crate::app::window::native_modal_kit::card_grey_text(
+                    p.muted.into(),
+                    p.menu_opaque().into(),
+                    p.light,
+                )
+                .into();
+            }
             chat.dock_ask_panel(&p, measured, window, cx)
                 .map(|content| {
-                    // Under window glass the panel is the same frosted surface as the form dialogs
-                    // (the Rename dialog): the app's frosted fill over the window's own blur.
-                    let fill = glass.then(|| p.menu_surface());
-                    (content, p.light, p.font.clone(), fill)
+                    (
+                        content,
+                        p.light,
+                        p.font.clone(),
+                        glass.then(|| p.menu_opaque()),
+                    )
                 })
         });
-        let Some((content, light, font, glass_fill)) = content else {
+        let Some((content, light, font, color)) = content else {
             // Its row left the dock, or the panel is closing: nothing is left to show, so the
             // window goes with it. The backdrop is this window's own (its blur and picture), so a
             // panel with no ask removes itself here instead of waiting on the chat to close it;
             // an empty glass window must never stay over the chat.
             window.remove_window();
             return div().size_full().into_any_element();
+        };
+        // Under window glass the panel is the one card surface (helpers/frozen_glass.rs).
+        let glass = match color {
+            // The browser page keeps its solid menu colour.
+            Some(color) if cfg!(ghostex_web) => CardGlass::solid(color),
+            Some(color) => crate::app::helpers::card_glass(
+                self.frozen.as_ref(),
+                color,
+                px(0.0),
+                light,
+                crate::app::helpers::CardPlace::OwnWindow,
+            ),
+            None => CardGlass::solid(
+                gpui::rgb(if light { PAGE_TOP_LIGHT } else { PAGE_TOP_DARK }).into(),
+            ),
         };
         let chat = self.chat.clone();
         let press = self.chat.read(cx).board.dock_modal_press.clone();
@@ -409,13 +439,13 @@ impl Render for DockAskPanel {
             .flex_col()
             .overflow_hidden()
             .font_family(font)
+            .rounded(glass.radius)
             .bg(if held {
                 gpui::transparent_black()
             } else {
-                glass_fill.unwrap_or_else(|| {
-                    gpui::rgb(if light { PAGE_TOP_LIGHT } else { PAGE_TOP_DARK }).into()
-                })
+                glass.fill
             })
+            .children(glass.backdrop.filter(|_| !held))
             .when(held, |panel| panel.opacity(0.0))
             .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.is_held {
@@ -424,6 +454,21 @@ impl Render for DockAskPanel {
                 }
             })
             .child(content)
+            .when(
+                cfg!(all(target_os = "linux", not(ghostex_web))) && !held,
+                |panel| {
+                    // The edge every dialog has there (CDXC:AppModal 2026-11-16 in
+                    // window/modal_window_frame.rs).
+                    panel.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(glass.radius)
+                            .border_1()
+                            .border_color(self.border),
+                    )
+                },
+            )
             .child(self.fit_tracker())
             .into_any_element()
     }
@@ -441,7 +486,7 @@ impl NativeChatView {
             .into_iter()
             .flatten()
             .find(|row| row["key"].as_str() == Some(key));
-        // A finished row under Recent is drawn gray (work_cards.rs `recent_row_look`), and its
+        // A finished row under Recent is drawn gray (work_cards/recent.rs `recent_row_look`), and its
         // card takes the same mark (`dock_row_mark`).
         if let Some(row) = recent.filter(|row| text(row, "kind") == "finished") {
             return Some(super::work_cards::recent_row_look(row));
@@ -462,8 +507,9 @@ impl NativeChatView {
             .into_iter()
             .flatten()
             .find(|row| {
-                matches!(row["kind"].as_str(), Some("ask" | "question"))
-                    && (row["details"] == true || !text(row, "body").trim().is_empty())
+                (row["notice"].is_object()
+                    || matches!(row["kind"].as_str(), Some("ask" | "question"))
+                        && (row["details"] == true || !text(row, "body").trim().is_empty()))
                     && row["settled"] != true
                     && item.is_none_or(|item| row["key"] == item)
             })
@@ -559,8 +605,30 @@ impl NativeChatView {
     }
 
     pub(super) fn open_dock_ask_modal_cx(&mut self, key: &str, cx: &mut Context<Self>) {
+        // A notice opens its floating card (gx-chat-core extras/notice_rows.rs), whichever way its
+        // row was opened.
+        let notice = self.snapshot["workDock"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["key"] == key)
+            .map(|row| row["notice"]["open"].clone())
+            .filter(Value::is_object);
+        if let Some(open) = notice {
+            self.invoke(open, cx);
+            return;
+        }
+        self.open_dock_ask_panel(key, cx);
+    }
+
+    /// Opens the panel itself, for a notice too: Catch up's Pop out.
+    pub(super) fn open_dock_ask_panel(&mut self, key: &str, cx: &mut Context<Self>) {
+        // A secret request has no panel (secret_request.rs).
+        if key.starts_with(ghostex_gx_chat_core::extras::secret_requests::ROW_KEY) {
+            return;
+        }
         if self.board.dock_modal.as_deref() != Some(key) {
-            self.board.dock_modal_details_open = false;
+            self.board.dock_modal_for_agents = false;
         }
         self.board.dock_modal = Some(key.to_owned());
         self.board.dock_modal_replied = self
@@ -598,26 +666,36 @@ impl NativeChatView {
         // The click arrives while the main window is mid-update: its frame is read in the deferred
         // pass (maximized.rs `sync_maximized_window`).
         cx.defer(move |cx| {
-            let Ok((bounds, popup_owner, main_height)) = main.update(cx, |_, window, cx| {
-                let content = super::child_window::content_bounds(window);
-                let area = if pane.size.width > px(0.0) {
-                    gpui::Bounds::new(content.origin + pane.origin, pane.size)
-                } else {
-                    content
-                };
-                let main_height = f32::from(content.size.height);
-                let width = px(PANEL_WIDTH * scale).min(area.size.width - px(32.0));
-                let open_height = initial_row
-                    .as_ref()
-                    .map(|row| estimated_panel_height(row, f32::from(width), scale, main_height))
-                    .unwrap_or(PANEL_OPEN_HEIGHT * scale);
-                let height = px(open_height).min(area.size.height - px(32.0));
-                (
-                    gpui::Bounds::centered_at(area.center(), gpui::size(width, height)),
-                    crate::app::window::popup_frame::PopupOwner::of(window, cx),
-                    main_height,
-                )
-            }) else {
+            let Ok((bounds, popup_owner, main_height, frozen)) =
+                main.update(cx, |_, window, cx| {
+                    let content = super::child_window::content_bounds(window);
+                    let area = if pane.size.width > px(0.0) {
+                        gpui::Bounds::new(content.origin + pane.origin, pane.size)
+                    } else {
+                        content
+                    };
+                    let main_height = f32::from(content.size.height);
+                    let width = px(PANEL_WIDTH * scale).min(area.size.width - px(32.0));
+                    let open_height = initial_row
+                        .as_ref()
+                        .map(|row| {
+                            estimated_panel_height(row, f32::from(width), scale, main_height)
+                        })
+                        .unwrap_or(PANEL_OPEN_HEIGHT * scale);
+                    let height = px(open_height).min(area.size.height - px(32.0));
+                    (
+                        gpui::Bounds::centered_at(area.center(), gpui::size(width, height)),
+                        crate::app::window::popup_frame::PopupOwner::of(window, cx),
+                        main_height,
+                        #[cfg(not(ghostex_web))]
+                        crate::app::ghostex_capture::own_window::freeze_behind_card_over(
+                            window, cx,
+                        ),
+                        #[cfg(ghostex_web)]
+                        None,
+                    )
+                })
+            else {
                 chat.update(cx, |this, _| this.board.dock_modal_opening = false);
                 return;
             };
@@ -710,6 +788,7 @@ impl NativeChatView {
                                 resizing_to: Rc::new(Cell::new(None)),
                                 fit_attempts: Rc::new(Cell::new(0)),
                                 border,
+                                frozen,
                                 main_height,
                                 _chat: observed,
                             }
@@ -734,6 +813,7 @@ impl NativeChatView {
                     Ok(handle) => {
                         let handle: gpui::AnyWindowHandle = handle.into();
                         this.board.dock_modal_window = Some(handle);
+                        cx.notify();
                         let chat = cx.weak_entity();
                         this.board.dock_modal_closed = Some(cx.on_window_closed(move |cx, id| {
                             let _ = chat.update(cx, |chat, cx| {
@@ -772,7 +852,7 @@ impl NativeChatView {
         let shown = shown.is_some();
         self.board.recent_search = None;
         self.board.recent_back = false;
-        self.board.dock_modal_details_open = false;
+        self.board.dock_modal_for_agents = false;
         self.board.dock_modal_closed = None;
         let Some(handle) = self.board.dock_modal_window.take() else {
             if shown {
@@ -809,6 +889,29 @@ impl NativeChatView {
             }
         });
         cx.notify();
+    }
+
+    /// The panel's own ⋯ menu: its row's, with For agents ticked while that text shows.
+    pub(super) fn opened_row_menu(&self, row: &Value) -> Vec<Value> {
+        let mut row = row.clone();
+        // A finished item has Seen and Reply on the card itself. Without them the menu fits a short
+        // card, which it cannot reach past, and For agents is in sight at once.
+        if row["seen"].is_object() && !row["review"].is_object() {
+            if let Some(entries) = row["menu"].as_array_mut() {
+                entries.retain(|entry| {
+                    entry["heading"] != true
+                        && entry["action"] != "seen"
+                        && entry["action"] != "reply"
+                });
+            }
+        }
+        let mut rows = wrap_menu_rows(Self::row_menu(&row));
+        for row in &mut rows {
+            if row["command"]["type"] == super::work_cards::FOR_AGENTS {
+                row["checked"] = json!(self.board.dock_modal_for_agents);
+            }
+        }
+        rows
     }
 
     /// A command from the panel's ⋯ menu closes the panel and goes on as the command it wraps; any
@@ -883,11 +986,42 @@ impl NativeChatView {
         self.show_chat_menu_in_window_at(rows, event.position, 180.0, window, cx);
     }
 
+    /// A panel's icon and, when it has one, its status pill, for the left of its band.
+    ///
+    /// CDXC:Coordinators 2026-12-24 DECISION:
+    /// User, of a Finished card whose icon and pill had a row of their own under the band: "please let's put the icon and "Live in your app now" pil both to be on the same row as the close and 3 dots button". Every floating card does it, with or without a pill, and its text starts at the title's left edge. A long pill is cut with an ellipsis and never moves the age or the buttons.
+    pub(super) fn panel_mark(
+        icon: impl Into<gpui::SharedString>,
+        color: gpui::Hsla,
+        availability: &str,
+        p: &ChatAppearance,
+    ) -> AnyElement {
+        let s = p.scale;
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(10.0 * s))
+            .child(
+                svg()
+                    .path(icon)
+                    .flex_shrink_0()
+                    .size(px(14.0 * s))
+                    .text_color(color),
+            )
+            .when(!availability.is_empty(), |mark| {
+                mark.child(Self::status_availability_badge(availability, p))
+            })
+            .into_any_element()
+    }
+
     /// The panel's top band: the page window's, its middle moving the window, the round controls
-    /// in its corners (the X leading on macOS, window/round_close_button.rs), `age` and `more`
-    /// before the X. A queued message's popup (queued_prompt_panel.rs) has the same band.
+    /// in its corners (the X leading on macOS, window/round_close_button.rs), `mark`
+    /// (`panel_mark`) at its left, `age` and `more` before the X. A queued message's popup
+    /// (queued_prompt_panel.rs) has the same band.
     pub(super) fn panel_band(
         &self,
+        mark: Option<AnyElement>,
         age: String,
         more: Option<AnyElement>,
         p: &ChatAppearance,
@@ -904,11 +1038,17 @@ impl NativeChatView {
         let close_on_left = crate::app::window::round_close_button::close_buttons_on_left();
         let mut close = Some(close);
         let leading = close_on_left.then(|| close.take()).flatten();
+        // On the title's left edge, or beside the X when that leads.
+        let mark_lead = if leading.is_some() {
+            10.0
+        } else {
+            PANEL_PAD_X * s
+        };
         div()
             .flex()
             .flex_shrink_0()
             .w_full()
-            .h(px(TOP_BAND_HEIGHT))
+            .h(px(band_height(s)))
             .items_start()
             .when_some(leading, |band, close| {
                 band.child(
@@ -925,7 +1065,19 @@ impl NativeChatView {
                 )
                 .flex_1()
                 .min_w_0()
-                .h_full(),
+                .h_full()
+                .children(mark.map(|mark| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .min_w_0()
+                        .h(px(CONTROL_SIZE))
+                        .mt(px(CONTROL_INSET))
+                        .pl(px(mark_lead))
+                        .pr(px(12.0))
+                        .child(mark)
+                })),
             )
             .child(
                 div()
@@ -1000,18 +1152,19 @@ impl NativeChatView {
         .on_click(
             cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let rows = wrap_menu_rows(this.row_menu(&menu_row, cx));
+                let rows = this.opened_row_menu(&menu_row);
                 this.show_dock_row_menu(rows, event.position(), window, cx);
             }),
         );
-        let band = self.panel_band(age.to_string(), Some(more.into_any_element()), p, cx);
         let super::dock_row_card::RowCardParts {
+            mark,
             head,
             column,
             has_body,
             lead,
             buttons,
         } = self.dock_row_card_parts(&row, super::dock_row_card::RowCardLook::PANEL, p, cx);
+        let band = self.panel_band(mark, age.to_string(), Some(more.into_any_element()), p, cx);
         let has_foot = !buttons.is_empty() || !lead.is_empty();
         // Seen, a divider and Reply, or a couple of answers: never wrapped.
         let few_buttons = buttons.len() <= 4;
@@ -1114,8 +1267,7 @@ impl NativeChatView {
                             .child(
                                 div()
                                     .relative()
-                                    .pl(px((PANEL_PAD_X + TEXT_LEAD) * s))
-                                    .pr(px(PANEL_PAD_X * s))
+                                    .px(px(PANEL_PAD_X * s))
                                     .pb(px(text_pad))
                                     .child(column)
                                     .child(measure(1, measured.clone())),
@@ -1131,16 +1283,19 @@ impl NativeChatView {
         )
     }
 
-    /// Quiet neutral availability pill on a Done status card (Q1088 `plain-pill`).
+    /// Quiet neutral availability pill on a Done status card (Q1088 `plain-pill`), cut with an
+    /// ellipsis when it is longer than its room.
     pub(super) fn status_availability_badge(availability: &str, p: &ChatAppearance) -> AnyElement {
         let s = p.scale;
         div()
             .flex()
             .items_center()
+            .min_w_0()
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .min_w_0()
                     .gap(px(6.0 * s))
                     .px(px(8.0 * s))
                     .py(px(2.5 * s))
@@ -1156,13 +1311,14 @@ impl NativeChatView {
                             .bg(p.muted.opacity(0.85))
                             .flex_shrink_0(),
                     )
-                    .child(availability.to_string()),
+                    .child(div().min_w_0().truncate().child(availability.to_string())),
             )
             .into_any_element()
     }
 
-    /// The opened Details of a Done status card (its foot's Details icon opens it).
-    pub(super) fn status_details_box(
+    /// A finished item's links and numbers under a small label, shown by its ⋯ menu's For agents
+    /// (gx-chat-core `extras/inbox_statuses.rs` `words_of` has the user's decision).
+    pub(super) fn for_agents_box(
         &self,
         key: &str,
         details: &str,
@@ -1180,6 +1336,16 @@ impl NativeChatView {
             .bg(p.foreground.opacity(0.04))
             .border_1()
             .border_color(p.foreground.opacity(0.08))
+            .flex()
+            .flex_col()
+            .gap(px(2.0 * s))
+            .child(
+                div()
+                    .text_size(px(12.0 * s))
+                    .line_height(px(17.0 * s))
+                    .text_color(p.muted)
+                    .child("For agents"),
+            )
             .child(self.ask_markdown(
                 &format!("status-details:{key}"),
                 details,
@@ -1193,92 +1359,6 @@ impl NativeChatView {
             .into_any_element()
     }
 
-    /// Collapsed Details disclosure holding PR links, commit hashes, work IDs, and internal
-    /// `--note` bookkeeping on a Done status card (Q1089 `action-plus-details`).
-    pub(super) fn status_details_fold(
-        &self,
-        key: &str,
-        details: &str,
-        real_details: Option<&str>,
-        p: &ChatAppearance,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = p.scale;
-        let open = self.board.dock_modal_details_open;
-        let chevron = if open {
-            "titlebar/chevron-down.svg"
-        } else {
-            "titlebar/chevron-right.svg"
-        };
-        let mut wrap = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(6.0 * s))
-            .child(
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "status-details-toggle:{key}"
-                    )))
-                    .role(gpui::Role::Button)
-                    .aria_expanded(open)
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0 * s))
-                    .px(px(4.0 * s))
-                    .py(px(2.0 * s))
-                    .rounded(px(6.0 * s))
-                    .text_size(px(12.5 * s))
-                    .line_height(px(17.0 * s))
-                    .text_color(p.muted)
-                    .chat_cursor_pointer()
-                    .hover(|style| {
-                        style
-                            .bg(p.foreground.opacity(0.05))
-                            .text_color(p.foreground)
-                    })
-                    .child(
-                        svg()
-                            .path(chevron)
-                            .flex_shrink_0()
-                            .size(px(12.0 * s))
-                            .text_color(p.muted),
-                    )
-                    .child("Details")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.board.dock_modal_details_open = !this.board.dock_modal_details_open;
-                        cx.notify();
-                    })),
-            );
-        if open {
-            wrap = wrap.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(10.0 * s))
-                    .py(px(8.0 * s))
-                    .rounded(px(8.0 * s))
-                    .bg(p.foreground.opacity(0.04))
-                    .border_1()
-                    .border_color(p.foreground.opacity(0.08))
-                    .child(self.ask_markdown(
-                        &format!("status-details:{key}"),
-                        details,
-                        real_details,
-                        p.muted,
-                        12.5,
-                        18.0,
-                        p,
-                        cx,
-                    )),
-            );
-        }
-        wrap.into_any_element()
-    }
-
     /// Quiet single primary action link at the left of a Done status card's footer (Q1089). A
     /// Live page's (`page`, gx-chat-core `inbox_statuses::status_action`) opens where Settings >
     /// Chat > Open Live pages in says, and a right-click offers Open in Side Panel and the core's
@@ -1287,34 +1367,16 @@ impl NativeChatView {
         &self,
         id: &str,
         action: &Value,
-        hotkey: Option<&'static str>,
         p: &ChatAppearance,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let label = text(action, "label");
-        // Its label already says what it opens; the tooltip adds where, and the key (Catch up's
-        // Open Link) when it has one (gx-chat-core inbox_statuses.rs `status_action`).
-        let tip = if action["page"] == true {
-            "Right-click for more ways to open it"
-        } else {
-            "Opens in Ghostex's Browser. Right-click for your default browser"
-        };
         let command = action.get("command").filter(|c| c.is_object())?.clone();
         if label.is_empty() {
             return None;
         }
         let s = p.scale;
-        // A Live page adds Open in Side Panel before the core's `menu`; a web link has the
-        // core's Open in Default Browser alone.
-        let side_panel = if action["page"] == true {
-            super::page_card::side_panel_row(&text(action, "url"))
-        } else {
-            None
-        };
-        let menu_rows: Vec<Value> = side_panel
-            .into_iter()
-            .chain(action["menu"].as_array().into_iter().flatten().cloned())
-            .collect();
+        let menu_rows = link_menu(action);
         Some(
             div()
                 .id(gpui::SharedString::from(id.to_string()))
@@ -1331,13 +1393,6 @@ impl NativeChatView {
                 .chat_cursor_pointer()
                 .hover(|style| style.bg(p.foreground.opacity(0.06)))
                 .child(label)
-                .when_some(hotkey, |this, hotkey| {
-                    this.tooltip(move |window, cx| {
-                        crate::app::screenshot_mode::tooltip(tip)
-                            .keys(super::composer::hotkey_chord(Some(hotkey)))
-                            .build(window, cx)
-                    })
-                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.invoke(command.clone(), cx);
@@ -1354,6 +1409,20 @@ impl NativeChatView {
                 .into_any_element(),
         )
     }
+}
+
+/// The other ways to open a row's link, on a right-click. A Live page adds Open in Side Panel before
+/// the core's `menu`; a web link has the core's Open in Default Browser alone.
+pub(super) fn link_menu(action: &Value) -> Vec<Value> {
+    let side_panel = if action["page"] == true {
+        super::page_card::side_panel_row(&text(action, "url"))
+    } else {
+        None
+    };
+    side_panel
+        .into_iter()
+        .chain(action["menu"].as_array().into_iter().flatten().cloned())
+        .collect()
 }
 
 /// What the row's link opens (an issue, a pull request, a page: the foot's `statusAction`, which
@@ -1492,7 +1561,7 @@ mod tests {
 
     #[test]
     fn the_panel_fits_its_ask_between_its_shortest_and_most_of_the_main_window() {
-        assert_eq!(fitted_height(120.0, 900.0), PANEL_MIN_HEIGHT);
+        assert_eq!(fitted_height(80.0, 900.0), PANEL_MIN_HEIGHT);
         assert_eq!(fitted_height(480.0, 900.0), 480.0);
         assert_eq!(fitted_height(2000.0, 900.0), 900.0 * PANEL_MAX_SHARE);
     }

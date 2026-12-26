@@ -26,8 +26,17 @@ const MAX_ANSWERS: usize = 6;
 /// every session save and every chat frame carries, so it is set where no one doing real work
 /// reaches it. Supersedes the 12 of 2026-11-16.
 const MAX_OPEN: usize = 100;
-/// Settled to-dos kept for `needs-you list --all`, newest last.
+/// Settled to-dos kept for `needs-you list --all`, newest last, whatever their age.
 const SETTLED_KEEP: usize = 20;
+/// What was settled or seen stays this long: a Catch up brings back any of its cards, and Recent
+/// shows a day (gx-chat-core extras/recent_answers.rs `RECENT_KEPT_MS`).
+///
+/// CDXC:Inbox 2026-12-26 DECISION:
+/// The user said Do it to "Undo in Catch up can't bring back a card older than your last 20 seen ones": every card of the open Catch up can be brought back until it closes. Only the newest 20 were kept here, so Undo found nothing to bring back past them, on every client, and Recent missed them too.
+const KEPT_FOR_MS: i64 = ghostex_gx_chat_core::extras::recent_answers::RECENT_KEPT_MS;
+/// As many of each as can wait in the Inbox at once, so a chat's updates never carry more read
+/// than they carried unread.
+const KEPT_MOST: usize = MAX_UNSEEN_CARDS;
 
 /// One thing only the user can do.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +58,10 @@ pub(crate) struct NeedsYouItem {
     /// as an `item ask`'s is. Additive: older clients ignore it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) recommended: String,
+    /// Which of `answers` go on in the chat (Ghostex's own questions only): the all-projects Inbox
+    /// opens the chat on them. Additive: older clients ignore it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) opens_chat: Vec<String>,
     /// A short description per answer (`--answer-detail`), keyed by its label; every Inbox shows
     /// it behind an "i" on that answer's button (answer_details.rs). Additive: older clients
     /// ignore it.
@@ -61,18 +74,20 @@ pub(crate) struct NeedsYouItem {
     /// RFC3339 timestamp until which this to-do is snoozed (Q4686 A). Additive: older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) snoozed_until: Option<String>,
-    /// [`REMINDER_KIND`] for a to-do Ghostex itself filed to bring back an ask the user already
-    /// had (an old coordinator's open asks moved to its successor), "" for everything else.
+    /// [`REMINDER_KIND`] for a to-do the user already had for a day while work waits on it, or one an
+    /// earlier Ghostex filed to bring back an old ask; "" for everything else.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) kind: String,
+    /// The agent stops until it is answered (`--holds`). Additive: older clients ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) holds: bool,
     /// Optional verified desktop window (`ghostex needs-you add --window <id or app>`). Additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) screen_target: Option<crate::notification_feed::screen_target::ScreenTarget>,
 }
 
-/// The stored `kind` of a to-do Ghostex filed only to remind the user of something they were
-/// already asked. On the wire, a to-do, work ask or work item that is only a reminder (this kind,
-/// a snooze the user set that has ended, a question wait escalated after 24 hours) carries
+/// The stored `kind` of a to-do that only reminds the user of something they were already asked. On the wire, a to-do or work ask that is only a reminder (this kind,
+/// a snooze the user set that has ended, work waiting a day on it, coordinators/question_waits.rs) carries
 /// `reminder: true`, and every Inbox draws it with a clock in place of its page or question mark
 /// (gx-chat-core `work_cards::reminder_of`). Optional and additive: an older client ignores it and
 /// keeps its usual mark.
@@ -82,7 +97,7 @@ pub(crate) struct NeedsYouItem {
 /// page/question icon please". gxserver marks a reminder where it makes the ping; no client
 /// guesses from the words. A real page or question keeps its mark.
 /// SEE-ALSO: server/src/coordinators/work.rs (`ask_value`), packages/gx-chat-core/src/extras/work_cards/actions.rs
-/// (`reminder_of`), apps/desktop/src/app/native_chat/work_cards.rs (`row_mark`),
+/// (`reminder_of`), apps/desktop/src/app/native_chat/work_cards/look.rs (`row_mark`),
 /// apps/mobile/app/src/chat/native/cards/WorkCards.tsx (the row's mark).
 pub(crate) const REMINDER_KIND: &str = "reminder";
 
@@ -127,10 +142,14 @@ pub(crate) struct SettledItem {
     pub(crate) answers: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) recommended: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) opens_chat: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) answer_details: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) asked_at: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) holds: bool,
     /// Preserved from the open item so Undo / Restore keeps a waiting-window to-do's window tie.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) screen_target: Option<crate::notification_feed::screen_target::ScreenTarget>,
@@ -214,6 +233,13 @@ pub(crate) struct StatusNote {
     /// The pull requests it links, which keep it under Review while one is open.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pull_requests: Vec<String>,
+    /// What a suggestion is about (gx-protocol `suggestion_types`), empty for one without a type.
+    /// Additive: an older gxserver drops it, and the title keeps the word.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) suggestion_type: String,
+    /// The threads that sent this suggestion, first one first (suggestions.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reported_by: Vec<super::suggestions::Report>,
 }
 
 impl StatusNote {
@@ -266,6 +292,10 @@ pub(crate) struct NeedsYouRecord {
     pub(crate) review_cleared_pages: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) approvals: Vec<super::review::Approval>,
+    /// The suggestions the user dismissed or answered, newest last, so the same one is not sent
+    /// again (suggestions.rs). Additive.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) handled_suggestions: Vec<super::suggestions::Handled>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -276,9 +306,23 @@ fn is_zero(value: &u64) -> bool {
 const MAX_UNSEEN_STATUSES: usize = 50;
 /// Unseen statuses one session holds once Ghostex's own cards are counted too.
 const MAX_UNSEEN_CARDS: usize = 100;
-/// Seen statuses kept for Recent, newest last.
+/// Seen statuses kept for Recent, newest last, whatever their age.
 const SEEN_STATUSES_KEEP: usize = 20;
 const MAX_STATUS_DETAIL_CHARS: usize = 4_000;
+
+/// When `at` was, and never for what is no time.
+fn at_ms(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at).map_or(i64::MIN, |at| at.timestamp_millis())
+}
+
+/// How many of these stay, newest first: at least `least`, and what is younger than
+/// [`KEPT_FOR_MS`] up to [`KEPT_MOST`].
+fn kept(newest_first: impl Iterator<Item = i64>, least: usize) -> usize {
+    let oldest = chrono::Utc::now().timestamp_millis() - KEPT_FOR_MS;
+    (newest_first.take(KEPT_MOST).enumerate())
+        .take_while(|(place, at)| *place < least || *at >= oldest)
+        .count()
+}
 
 /// Whether `reference` names a to-do style status (`S3`).
 pub(crate) fn is_status_reference(reference: &str) -> bool {
@@ -411,6 +455,11 @@ impl NeedsYouRecord {
                 String::new()
             },
             kind: kind.trim().to_string(),
+            suggestion_type: Some(title)
+                .filter(|_| kind.trim().eq_ignore_ascii_case("suggestion"))
+                .and_then(ghostex_gx_protocol::suggestion_types::of_title)
+                .map(|kind| kind.id.to_string())
+                .unwrap_or_default(),
             ..StatusNote::default()
         };
         self.statuses.push(note.clone());
@@ -421,20 +470,15 @@ impl NeedsYouRecord {
     }
 
     fn prune_seen_statuses(&mut self) {
-        // The seen ones beyond what Recent keeps go, oldest first.
-        let seen = self
-            .statuses
-            .iter()
+        // The ones seen longest ago go, wherever they stand in the list: a card seen just now may
+        // well be the oldest one.
+        let mut seen: Vec<(i64, String)> = (self.statuses.iter())
             .filter(|note| !note.seen_at.is_empty())
-            .count();
-        let mut extra = seen.saturating_sub(SEEN_STATUSES_KEEP);
-        self.statuses.retain(|note| {
-            if extra > 0 && !note.seen_at.is_empty() {
-                extra -= 1;
-                return false;
-            }
-            true
-        });
+            .map(|note| (at_ms(&note.seen_at), note.id.clone()))
+            .collect();
+        seen.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let gone = seen.split_off(kept(seen.iter().map(|(at, _)| *at), SEEN_STATUSES_KEEP));
+        (self.statuses).retain(|note| !gone.iter().any(|(_, id)| *id == note.id));
     }
 
     /// Marks status `id` seen at `at` (`Some`) or unseen again (`None`, the Inbox's Undo). Returns
@@ -452,6 +496,15 @@ impl NeedsYouRecord {
             return false;
         }
         note.seen_at = now;
+        if note.is_suggestion() {
+            match at {
+                Some(at) => {
+                    let handled = super::suggestions::Handled::dismissed(note, at);
+                    self.keep_handled(handled);
+                }
+                None => self.forget_handled(id),
+            }
+        }
         self.prune_seen_statuses();
         true
     }
@@ -496,12 +549,17 @@ impl NeedsYouRecord {
             command: item.command.clone(),
             answers: item.answers.clone(),
             recommended: item.recommended.clone(),
+            opens_chat: item.opens_chat.clone(),
             answer_details: item.answer_details.clone(),
             asked_at: item.asked_at.clone(),
+            holds: item.holds,
             screen_target: item.screen_target.clone(),
         });
-        let extra = self.settled.len().saturating_sub(SETTLED_KEEP);
-        self.settled.drain(..extra);
+        let keep = kept(
+            self.settled.iter().rev().map(|item| at_ms(&item.at)),
+            SETTLED_KEEP,
+        );
+        self.settled.drain(..self.settled.len() - keep);
         Some(item)
     }
 
@@ -543,6 +601,7 @@ impl NeedsYouRecord {
             command: settled.command,
             answers: settled.answers,
             recommended: settled.recommended,
+            opens_chat: settled.opens_chat,
             answer_details: settled.answer_details,
             asked_at: if settled.asked_at.is_empty() {
                 settled.at
@@ -552,6 +611,7 @@ impl NeedsYouRecord {
             notified: true,
             snoozed_until: None,
             kind: String::new(),
+            holds: settled.holds,
             screen_target: settled.screen_target,
         });
         true
@@ -681,6 +741,7 @@ pub(crate) fn paste_refusal(
 }
 
 /// What `needs-you add` asks for.
+#[derive(Default)]
 pub(crate) struct NewItem {
     pub(crate) title: String,
     pub(crate) detail: String,
@@ -744,6 +805,12 @@ impl NewItem {
         }
         if let Some(refusal) =
             crate::coordinators::choices_refusal(&self.detail, &answers, self.free_text)
+        {
+            return Err(DomainStateError::bad_request(refusal));
+        }
+        let answered = self.free_text || crate::coordinators::has_choices(&answers);
+        if let Some(refusal) =
+            crate::coordinators::card_words_refusal(&title, &self.detail, answered)
         {
             return Err(DomainStateError::bad_request(refusal));
         }
@@ -818,11 +885,13 @@ pub(crate) fn add(
         command: new.command,
         answers: new.answers,
         answer_details,
+        opens_chat: Vec::new(),
         recommended: new.recommended,
         asked_at: at.to_string(),
         notified: false,
         snoozed_until: None,
         kind: String::new(),
+        holds: new.holds,
         screen_target: new.screen_target,
     };
     record.open.push(item.clone());
@@ -946,6 +1015,9 @@ pub(crate) fn frame_value(record: &NeedsYouRecord) -> Value {
             if !item.answer_details.is_empty() {
                 value["answerDetails"] = json!(item.answer_details);
             }
+            if !item.opens_chat.is_empty() {
+                value["opensChat"] = json!(item.opens_chat);
+            }
             if is_snooze_active(item.snoozed_until.as_deref()) {
                 if let Some(until) = &item.snoozed_until {
                     value["snoozedUntil"] = json!(until);
@@ -1000,6 +1072,7 @@ pub(crate) fn frame_value(record: &NeedsYouRecord) -> Value {
                 ("details", &note.details),
                 ("review", &note.review),
                 ("reviewWhy", &note.review_why),
+                ("suggestionType", &note.suggestion_type),
             ] {
                 if !words.is_empty() {
                     value[key] = json!(words);
@@ -1014,6 +1087,10 @@ pub(crate) fn frame_value(record: &NeedsYouRecord) -> Value {
                     "label": action.label,
                     "url": action.url,
                 });
+            }
+            // How many threads sent the same suggestion, when more than one did.
+            if note.reported_by.len() > 1 {
+                value["times"] = json!(note.reported_by.len());
             }
             // This gxserver takes a suggestion's Do it and Reply (`op: "do" | "reply"`), so its
             // card offers them; an older one never says so and its card keeps Seen.

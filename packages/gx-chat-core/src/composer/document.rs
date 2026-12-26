@@ -173,7 +173,6 @@ pub fn document(state: &ChatState, context: &ChatContext, into: &mut Document) {
         composer.incoming_draft.as_ref(),
         &composer.text,
     );
-    into.compact_hint = crate::composer::compact_hint::compact_hint(state, context);
     into.compact_before_send = crate::composer::compact_prompt::compact_before_send(state, context);
     into.clear_armed = composer
         .clear_armed
@@ -353,6 +352,9 @@ fn queueing_prompts(state: &ChatState, queued: &[QueuedPrompt]) -> Vec<QueuedPro
 
 fn queued_prompt(prompt: &Value) -> Option<QueuedPrompt> {
     let mut row: QueuedPrompt = serde_json::from_value(prompt.clone()).unwrap_or_default();
+    if let ghostex_gx_protocol::Tri::Value(reason) = &mut row.error_message {
+        *reason = crate::composer::delivery_words::note_words(reason);
+    }
     if let Some(plain) = crate::session::appended_notes::without_system_blocks(&row.text) {
         if plain.is_empty() && row.image_paths.is_empty() {
             return None;

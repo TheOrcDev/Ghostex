@@ -225,6 +225,9 @@ pub(crate) struct GxStoreHost {
     pub(super) indicators: super::indicators::IndicatorsHost,
     /// Ghostex Flow's lanes, alive only while this window shows them (flow_lanes.rs).
     pub(super) flow_lanes: super::flow_lanes::FlowLanesHost,
+    /// What the closed sidebar's narrow column shows (narrow_column.rs).
+    #[cfg(not(ghostex_web))]
+    pub(crate) narrow_column: super::narrow_column::NarrowColumnHost,
     /// Where the user put chats in Ghostex Classic's list (`chat_places.rs`).
     pub(super) chat_places: super::chat_places::ChatPlacesHost,
     /// Whose browser sign-ins the pages of a Space open with (flow_sign_ins.rs).
@@ -243,6 +246,9 @@ pub(crate) struct GxStoreHost {
     pub(crate) create: super::create::CreateHost,
     /// The custom session tag catalog's debounced push to this computer's gxserver.
     pub(crate) custom_tags: super::custom_tags_sync::CustomTagsSyncHost,
+    /// Per-coordinator / per-computer caches, in-flight deduplication and active-modal handle for
+    /// instant Goal & Instructions, Memory, Playbook, and Control panel opens (`coordinator_actions.rs`).
+    pub(crate) coordinator_cache: super::coordinator_actions::CoordinatorModalCache,
     #[cfg(target_os = "windows")]
     pub(crate) terminal_title_settle:
         super::terminal_lifecycle::terminal_events::TerminalTitleSettle,

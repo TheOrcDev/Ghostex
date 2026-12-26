@@ -33,11 +33,10 @@ pub(super) const DETAILS_ICON: &str = "titlebar/text-lines.svg";
 pub(super) const PAGE_OPEN_ICON: &str = "titlebar/external-link.svg";
 /// A Needs you row's Jump to context: matches Show in chat.
 pub(super) const CONTEXT_ICON: &str = "titlebar/message-share.svg";
-/// Whether a row's `dismissLabel` clears something that asks nothing (Seen on a page, Not needed on
-/// a to-do, All seen on a group of pages), as against a question's Dismiss: it takes the check
-/// icon in menus.
+/// Whether a row's `dismissLabel` marks something that asks nothing as seen (Seen on a page, All
+/// seen on a group of pages), as against Dismiss: it takes the check icon in menus.
 pub(super) fn is_clear_label(label: &str) -> bool {
-    matches!(label, "Seen" | "Not needed" | "All seen")
+    matches!(label, "Seen" | "All seen")
 }
 
 /// Its dropdown grows to its longest answer up to this (unscaled), and the window's edge.
@@ -149,6 +148,11 @@ fn with_next_waiting(
         return tooltip;
     }
     tooltip.row(gpui_component::tooltip::TooltipRow::new("Next waiting").keys(keys))
+}
+
+/// A dock row's Details or Open page tooltip: the key that opens the item, then Next waiting.
+fn open_item_tip(tooltip: gpui_component::tooltip::Tooltip) -> gpui_component::tooltip::Tooltip {
+    with_next_waiting(tooltip.keys(super::composer::hotkey_chord(Some("inboxOpenItem"))))
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -547,7 +551,7 @@ impl NativeChatView {
 
     /// A pick-several ask's Send: one answer naming every ticked one (`picks`, in the menu's
     /// order), which the chat core records and sends as "W5 Q12: macOS, Windows"
-    /// (gx-chat-core extras/coordinator_board.rs `answer`). The ask's pop-up closes as an answer
+    /// (gx-chat-core extras/coordinator_board/answers.rs `answer`). The ask's pop-up closes as an answer
     /// button's press closes it.
     pub(super) fn send_ask_picks(
         &mut self,
@@ -616,20 +620,14 @@ impl NativeChatView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let shown = key.to_string();
-        self.tone_square_icon_button(
+        self.tone_square_icon_button_with_tip(
             gpui::SharedString::from(format!("work-row-details:{key}")),
             "Details",
             DETAILS_ICON,
             false,
             p,
+            open_item_tip,
         )
-        .tooltip(|window, cx| {
-            with_next_waiting(
-                crate::app::screenshot_mode::tooltip("Details")
-                    .keys(super::composer::hotkey_chord(Some("inboxOpenItem"))),
-            )
-            .build(window, cx)
-        })
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.open_dock_ask_modal(&shown, window, cx);
@@ -662,20 +660,14 @@ impl NativeChatView {
                 ("Details", DETAILS_ICON)
             };
             return Some(
-                self.tone_square_icon_button(
+                self.tone_square_icon_button_with_tip(
                     gpui::SharedString::from(format!("work-row-details:{key}")),
                     label,
                     icon,
                     false,
                     p,
+                    open_item_tip,
                 )
-                .tooltip(move |window, cx| {
-                    with_next_waiting(
-                        crate::app::screenshot_mode::tooltip(label)
-                            .keys(super::composer::hotkey_chord(Some("inboxOpenItem"))),
-                    )
-                    .build(window, cx)
-                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if open.is_object() {
@@ -1176,13 +1168,11 @@ impl NativeChatView {
                 )),
             );
         }
-        // Dismiss reads Seen or Not needed on one that asks no question (gx-chat-core's
-        // `dismissLabel`).
+        // Dismiss reads Seen on one that asks no question (gx-chat-core's `dismissLabel`).
         let clear_label = actions["dismissLabel"]
             .as_str()
             .filter(|label| is_clear_label(label));
         let (dismiss_icon, dismiss_label): (&'static str, &'static str) = match clear_label {
-            Some("Not needed") => ("titlebar/check.svg", "Not needed"),
             Some("All seen") => ("titlebar/check.svg", "All seen"),
             Some(_) => ("titlebar/check.svg", "Seen"),
             None => ("titlebar/x.svg", "Dismiss"),

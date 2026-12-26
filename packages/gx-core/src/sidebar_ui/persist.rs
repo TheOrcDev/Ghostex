@@ -177,6 +177,7 @@ pub fn hidden_items_from_storage(raw: Option<&str>) -> SidebarHiddenItems {
         group_ids: list("groupIds"),
         collection_keys: list("collectionKeys"),
         auto_hidden_group_ids: list("autoHiddenGroupIds"),
+        shown_again: Vec::new(),
     }
 }
 
@@ -411,8 +412,8 @@ fn flag_map(keys: &BTreeSet<String>) -> Value {
     )
 }
 
-/// `normalizeProjectSessionSectionCollapseState`: Pinned, Sessions, Autopilot (when open), Recent
-/// chats (when folded) and More chats (when open) are stored; every other heading takes the default the sidebar starts with. Autopilot is
+/// `normalizeProjectSessionSectionCollapseState`: Pinned, Sessions and Autopilot (when
+/// open) are stored; every other heading takes the default the sidebar starts with. Autopilot is
 /// collapsed unless stored open (Q5289, inputs.rs `SectionCollapse`).
 fn normalize_section_collapse(value: Option<&Value>) -> BTreeMap<String, SectionCollapse> {
     let Some(Value::Object(object)) = value else {
@@ -429,8 +430,6 @@ fn normalize_section_collapse(value: Option<&Value>) -> BTreeMap<String, Section
                     pinned: flag("pinned"),
                     autopilot: state.get("autopilot") != Some(&Value::Bool(false)),
                     sessions: flag("sessions"),
-                    recent: flag("recent"),
-                    more: state.get("more") != Some(&Value::Bool(false)),
                     ..SectionCollapse::default()
                 },
             ))
@@ -447,13 +446,6 @@ pub(super) fn persisted_group_section_collapse(sections: &SectionCollapse) -> Va
         object.insert("autopilot".to_string(), Value::Bool(false));
     }
     object.insert("sessions".to_string(), Value::Bool(sections.sessions));
-    // Only Ghostex Flow's chats without a lane have these two (sidebar_view/lanes.rs).
-    if sections.recent {
-        object.insert("recent".to_string(), Value::Bool(true));
-    }
-    if !sections.more {
-        object.insert("more".to_string(), Value::Bool(false));
-    }
     Value::Object(object)
 }
 

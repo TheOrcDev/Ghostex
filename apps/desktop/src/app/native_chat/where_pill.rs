@@ -13,7 +13,8 @@
 //!
 //! The pill counts in the strip's fit (`pills_strip.rs`, `plan_strip_with_where`): the panel pills
 //! drop their labels first, then the pill shortens its texts (`WhereTier::Short`), then drops the
-//! project (`WhereTier::Icon`), and only then do panel pills go into the "+N" pill.
+//! project (`WhereTier::Icon`), and only then do panel pills go into the "+N" pill. In a
+//! band still too narrow it keeps its two icons alone (`WhereTier::Glyphs`).
 //!
 //! CDXC:SessionChat 2026-11-18 DECISION:
 //! User, of the pill reading "Ghostex · This computer | main": "no need to mention the name of the
@@ -21,9 +22,15 @@
 //! there on the left". The pill no longer names the computer (the hover card and the details still
 //! do); its icon is the computer's own, the one the sidebar draws for it (picked in Settings >
 //! Devices, else its system's), and today's plain icons only while that is not known yet.
+//!
+//! CDXC:SessionChat 2026-12-26 DECISION:
+//! User (Q2985, "Yes, all of it: the branch comes back and the computer's name goes"): the pill is
+//! the same in Ghostex Flow as in Classic. It replaces the 2026-12-25 pill of Flow alone, which
+//! named the computer because the branch was gone from it.
 
 use super::{appearance::ChatAppearance, cursor::ChatCursor as _, state::NativeChatView};
 use crate::app::native_sidebar::tooltips::CardInk;
+use crate::app::window::native_modal_kit::ComputerGlyph;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -65,16 +72,25 @@ pub(super) enum WhereTier {
     Short,
     /// The computer's icon | branch, shorter.
     Icon,
+    /// The computer's icon | the branch's icon, in a band too narrow for anything more
+    /// (pills_strip.rs `plan_band`).
+    Glyphs,
 }
 
 impl WhereTier {
-    pub(super) const ALL: [WhereTier; 3] = [WhereTier::Full, WhereTier::Short, WhereTier::Icon];
+    pub(super) const ALL: [WhereTier; 4] = [
+        WhereTier::Full,
+        WhereTier::Short,
+        WhereTier::Icon,
+        WhereTier::Glyphs,
+    ];
 
     pub(super) fn index(self) -> usize {
         match self {
             WhereTier::Full => 0,
             WhereTier::Short => 1,
             WhereTier::Icon => 2,
+            WhereTier::Glyphs => 3,
         }
     }
 
@@ -84,6 +100,7 @@ impl WhereTier {
             WhereTier::Full => (170.0, 220.0),
             WhereTier::Short => (130.0, 150.0),
             WhereTier::Icon => (0.0, 110.0),
+            WhereTier::Glyphs => (0.0, 0.0),
         }
     }
 }
@@ -138,25 +155,19 @@ fn icon_path(name: &str) -> String {
 
 /// The computer's icon: this computer's own and the remote computer's own mark (picked for it, else
 /// its system's), a Cloud Box's cloud or a box's.
-fn machine_icon(pill: &Value) -> String {
+fn machine_icon(pill: &Value) -> ComputerGlyph {
     let machine = &pill["machine"];
     match machine["kind"].as_str() {
-        Some("cloudBox") => icon_path("cloud"),
-        Some("box") => icon_path("box"),
-        Some("remote") => {
-            let mark = machine["serverId"]
-                .as_str()
-                .map(crate::app::gx_chat::session_directory::computer_icon)
-                .unwrap_or("titlebar/server.svg");
+        Some("cloudBox") => ComputerGlyph::bare("titlebar/computers/cloud.svg"),
+        Some("box") => ComputerGlyph::bare("titlebar/box.svg"),
+        Some("remote") => machine["serverId"]
+            .as_str()
+            .map(crate::app::gx_chat::session_directory::computer_icon)
             // An unknown computer's mark is the plain desktop, which reads as this computer.
-            if mark == "titlebar/device-desktop.svg" {
-                icon_path("server")
-            } else {
-                mark.to_string()
-            }
-        }
+            .filter(|icon| *icon != ComputerGlyph::PLAIN)
+            .unwrap_or(ComputerGlyph::bare("titlebar/computers/server.svg")),
         _ => crate::app::gx_chat::session_directory::this_computer_icon()
-            .map_or_else(|| icon_path("device-desktop"), str::to_string),
+            .unwrap_or(ComputerGlyph::PLAIN),
     }
 }
 
@@ -220,16 +231,15 @@ fn card_header(pill: &Value, ink: CardInk, s: f32) -> gpui::Div {
                 .child(text(card, "title")),
         )
         .child(div().flex_1())
-        .child(crate::app::native_sidebar::computer_mark::with_here_dot(
-            svg()
-                .path(machine_icon(pill))
-                .size(px(14.0 * s))
-                .flex_shrink_0()
-                .text_color(ink.secondary),
+        .child(crate::app::native_sidebar::computer_mark::computer_icon_in(
+            machine_icon(pill),
             14.0 * s,
             s,
+            ink.secondary,
             here(pill),
             ink.secondary,
+            crate::app::native_sidebar::computer_mark::DOT_GAP,
+            super::fonts::CHAT_MONO,
         ))
         .child(
             // The computer's name gets most of the row (a chosen name such as "Mohamad's MacBook
@@ -328,9 +338,9 @@ fn card_rows(pill: &Value, ink: CardInk, s: f32) -> gpui::Div {
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1_400);
 
 impl NativeChatView {
-    /// The `wherePill` value, while the session has one and its folder is shown.
+    /// The `wherePill` value, while the session has one.
     pub(super) fn where_pill(&self) -> Option<&Value> {
-        Some(&self.snapshot["wherePill"]).filter(|pill| pill.is_object() && !self.config.in_flow)
+        Some(&self.snapshot["wherePill"]).filter(|pill| pill.is_object())
     }
 
     /// CDXC:Titlebar 2026-11-18 DECISION:
@@ -350,14 +360,14 @@ impl NativeChatView {
 
     /// The pill's border box width at each tier (unscaled), before it is drawn, for the strip's
     /// fit (`plan_strip_with_where`).
-    pub(super) fn where_pill_widths(&self, p: &ChatAppearance, cx: &gpui::App) -> Option<[f32; 3]> {
+    pub(super) fn where_pill_widths(&self, p: &ChatAppearance, cx: &gpui::App) -> Option<[f32; 4]> {
         let pill = self.where_pill()?;
         let width = |label: &str| {
             super::fonts::label_width(label, &p.font, FontWeight::NORMAL, 13.0 * p.scale, cx)
                 / p.scale
         };
         let measured = Measured {
-            project: width(&text(pill, "project")),
+            project: width(&text(&pill, "project")),
             branch: pill["branch"].as_str().map(width),
             switchable: pill["branchMenu"].is_object(),
         };
@@ -409,17 +419,17 @@ impl NativeChatView {
                 .px(px(PAD * s))
                 .py(px(2.0 * s))
         };
-        let icon = |path: String| {
+        let icon = |path: String, color: Hsla| {
             svg()
                 .path(path)
                 .size(px(ICON * s))
                 .flex_shrink_0()
-                .text_color(p.card_muted)
+                .text_color(color)
         };
         // Main Hub's flower stands for the session's place (its card names the computer).
         let main_hub = pill["mainHub"] == Value::Bool(true);
         let place_icon = if main_hub {
-            crate::app::native_sidebar::chief_row_view::FLOWER_ICON.to_string()
+            ComputerGlyph::bare(crate::app::native_sidebar::chief_row_view::FLOWER_ICON)
         } else {
             machine_icon(&pill)
         };
@@ -441,14 +451,16 @@ impl NativeChatView {
                 cx.stop_propagation();
                 details(this, window, cx);
             }))
-            .child(crate::app::native_sidebar::computer_mark::with_here_dot_at(
-                icon(place_icon),
+            .child(crate::app::native_sidebar::computer_mark::computer_icon_in(
+                place_icon,
                 ICON * s,
                 s,
+                p.card_muted,
                 !main_hub && here(&pill),
                 p.card_muted,
                 // The pill is short: the dot sits 1px under the icon to clear its edge.
                 1.0,
+                super::fonts::CHAT_MONO,
             ))
             .when(project_w > 0.0, |half| {
                 half.child(label(project.clone(), project_w, p.foreground))
@@ -480,11 +492,11 @@ impl NativeChatView {
                     }
                 }))
                 // A switch in flight shows on the chip it started from.
-                .child(icon(if branch_busy {
-                    icon_path("loader2")
+                .child(if branch_busy {
+                    icon(icon_path("loader2"), p.card_muted)
                 } else {
-                    branch_icon(&pill)
-                }))
+                    icon(branch_icon(&pill), p.card_muted)
+                })
                 .when(branch_w > 0.0, |half| {
                     half.child(label(branch, branch_w, p.foreground))
                 })
@@ -707,11 +719,16 @@ impl NativeChatView {
             .draft_machine_part(cx)
             .is_some_and(|(_, _, others)| others);
         let list = |machines: bool, name: String| {
-            let opens = !machines || elsewhere;
-            let path = if machines {
+            // Flow moves a chat between projects in the sidebar.
+            let opens = if machines {
+                elsewhere
+            } else {
+                !self.config.in_flow
+            };
+            let place_icon = if machines {
                 machine_icon(pill)
             } else {
-                icon_path("folder")
+                ComputerGlyph::bare("titlebar/folder.svg")
             };
             div()
                 .id(if machines {
@@ -740,13 +757,7 @@ impl NativeChatView {
                             this.open_place_list(machines, cx);
                         }))
                 })
-                .child(
-                    svg()
-                        .path(path)
-                        .size(px(14.0 * s))
-                        .flex_shrink_0()
-                        .text_color(ink.secondary),
-                )
+                .child(place_icon.element_in(14.0 * s, s, ink.secondary, super::fonts::CHAT_MONO))
                 .child(
                     div()
                         .min_w_0()
@@ -778,7 +789,11 @@ impl NativeChatView {
             .border_b_1()
             .border_color(ink.hairline)
             .text_size(px(13.0 * s))
-            .child(list(false, text(&pill["card"], "title")))
+            .children(
+                Some(text(&pill["card"], "title"))
+                    .filter(|title| !title.is_empty())
+                    .map(|title| list(false, title)),
+            )
             .child(div().flex_1())
             .child(list(true, text(&pill["card"], "subtitle")))
     }

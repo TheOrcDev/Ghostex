@@ -47,6 +47,19 @@ pub(super) async fn route_agents_http(
                 rpc_success(request_id, reading),
             )
         }
+        crate::accounts::reset_asks::READ_ENDPOINT => {
+            let blocking = state.clone();
+            let asks = tokio::task::spawn_blocking(move || {
+                crate::accounts::reset_asks::read_endpoint_value(&blocking)
+            })
+            .await
+            .unwrap_or_default();
+            routed_json(
+                Some(endpoint.path),
+                StatusCode::OK,
+                rpc_success(request_id, asks),
+            )
+        }
         crate::free_computers::LIST_ENDPOINT => {
             let params = read_domain_rpc_params(&body_json).unwrap_or_default();
             let computers = crate::free_computers::list_computer_states(&state, &params).await;
@@ -169,7 +182,8 @@ pub(super) async fn route_agents_http(
             agentbox_http::handle(&state, endpoint.path, request_id, &body_json).await
         }
         "/api/cloudBoxes" => {
-            agentbox_http::handle_cloud_boxes(state, endpoint.path, request_id, &body_json).await
+            agentbox_http::handle_cloud_boxes(state, &caller, endpoint.path, request_id, &body_json)
+                .await
         }
         "/api/agentAccounts" => {
             accounts_http::handle_accounts_http(

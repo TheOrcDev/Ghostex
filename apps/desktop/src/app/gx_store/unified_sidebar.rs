@@ -5,6 +5,7 @@
 //! Nothing here runs while the Project sidebar is selected: the lanes are dropped and the renderer
 //! draws the classic list it always did. The web build compiles this file too.
 
+use crate::app::native_sidebar::project_tile::ProjectMark;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use ghostex_gx_core::unified_sidebar::{
 use ghostex_gx_core::{
     ChangeSummary, Core, HoverAction, LOCAL_MACHINE_ID, MachineId, MenuHost, MenuItem, ProjectKey,
     RowNesting, SessionKey, SidebarInputs, SidebarMenus, SidebarViewModel,
-    unified_delete_worktree_menu, without_project_rename,
+    unified_delete_worktree_menu,
 };
 use serde_json::Value;
 
@@ -45,6 +46,8 @@ struct MachineLane {
     cached_hud: Option<Arc<Value>>,
     cached_menu_host: Option<MenuHost>,
     cached_populated: bool,
+    /// The model's `left_out` as Flow's strips were last made with it.
+    left_out: Vec<ghostex_gx_core::GroupView>,
 }
 
 #[cfg(not(ghostex_web))]
@@ -190,6 +193,10 @@ pub(crate) fn flush_unified_sidebar_write() {
 #[derive(Default)]
 pub(crate) struct UnifiedSidebarHost {
     lanes: BTreeMap<MachineId, MachineLane>,
+    /// A list in `lanes` changed in the update under way.
+    moved: bool,
+    /// This window shows Ghostex Flow, whose strips keep the chats of a computer out of reach.
+    keeps_out_of_reach: bool,
     /// What the header's filter bar keeps.
     pub(crate) filter: UnifiedFilter,
     /// The filter's picks, the open shelves and the folded groups, kept across restarts.
@@ -201,13 +208,10 @@ pub(crate) struct UnifiedSidebarHost {
     /// Every repository the list knows, including what the filter and search keep off screen, for
     /// a drag to keep their places.
     all_repos: Vec<UnifiedFilterOption>,
-    /// Each repository's icon as last seen, for a chip whose sessions the filter has all hidden.
-    repo_icons: HashMap<String, Arc<gpui::Image>>,
+    /// Each repository's icon as last seen, for a chip whose projects have all left the list.
+    repo_icons: HashMap<String, ProjectMark>,
     /// The group the picker's launch goes to, set from the picker's pick as it launches.
     pub(crate) picker_target: Option<String>,
-    /// Where the next New thread picker starts: a "+" sets it; `None` starts where
-    /// `gx_store_new_session_start` says.
-    pub(crate) picker_start: Option<ghostex_gx_core::unified_sidebar::UnifiedNewSessionTarget>,
     /// A draft moving to another project, taken by the launch it asked for.
     pub(crate) pending_draft_move: Option<super::unified_new_session::PendingDraftMove>,
     /// The project a draft was in before "No project" moved it to Main Hub, so toggling "No
@@ -228,6 +232,9 @@ pub(crate) struct UnifiedSidebarHost {
     pending_reveal: Option<String>,
     /// The same for a session the web build opened by its key before any list held its row.
     pending_reveal_key: Option<SessionKey>,
+    /// The newest session started here, whose project joins the filter when it is revealed
+    /// (`UnifiedFilter::joining`), and when it started: a later reveal lifts the filter as usual.
+    new_session: Option<(SessionKey, web_time::Instant)>,
     /// The newest reveal's row and the coordinators above it when it was revealed. A computer that
     /// answers later can nest the row under a coordinator it did not have then; when its
     /// coordinators change, the reveal runs again, so the coordinators it now has unfold. A fold the
@@ -253,6 +260,29 @@ impl UnifiedSidebarHost {
             .flat_map(|group| group.core.sessions.iter())
             .find(|session| session.row.sidebar_session_id == sidebar_session_id)
             .and_then(|session| session.row.key.clone())
+    }
+
+    /// A session was just started here (its staged row first, then the real one).
+    pub(crate) fn note_new_session(&mut self, session: &SessionKey) {
+        self.new_session = Some((session.clone(), web_time::Instant::now()));
+    }
+
+    /// The staged row of a new session became `real`.
+    pub(crate) fn new_session_landed(&mut self, staged: &SessionKey, real: &SessionKey) {
+        if self
+            .new_session
+            .as_ref()
+            .is_some_and(|(session, _)| session == staged)
+        {
+            self.note_new_session(real);
+        }
+    }
+
+    fn is_new_session(&self, sidebar_session_id: &str) -> bool {
+        self.new_session.as_ref().is_some_and(|(session, at)| {
+            at.elapsed() < NEW_SESSION_WINDOW
+                && self.session_key_for_row(sidebar_session_id).as_ref() == Some(session)
+        })
     }
 
     /// The machine list that holds the project a header action names, while the Unified sidebar
@@ -484,8 +514,6 @@ impl UnifiedSidebarHost {
             let inputs = unified_lane_menu_inputs(&lane.inputs);
             let menus = SidebarMenus::new(core, lane.model.view(), &inputs, menu_host, now_ms);
             let mut menu = menus.project_menu(group);
-            // A row here is named by its repository, not the project's name.
-            without_project_rename(&mut menu);
             // A worktree's own menu already ends with its Delete Worktree.
             if group
                 .core
@@ -538,8 +566,8 @@ impl UnifiedSidebarHost {
         worktrees
     }
 
-    /// Brings every machine's list up to date with `changes`. Returns whether any of them moved, or
-    /// a machine came or went. Ghostex Flow's sidebar draws from these too (flow_lanes.rs).
+    /// Brings every machine's list up to date with `changes`, and notes whether any of them moved
+    /// or a machine came or went. Ghostex Flow's strips are worked out from these too (flow_lanes.rs).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_lanes(
         &mut self,
@@ -550,7 +578,7 @@ impl UnifiedSidebarHost {
         menu_host: &MenuHost,
         hud: &Arc<Value>,
         now_ms: u64,
-    ) -> bool {
+    ) {
         let known = self.lanes.len();
         self.lanes
             .retain(|machine, _| machines.iter().any(|(id, _)| id == machine));
@@ -563,6 +591,11 @@ impl UnifiedSidebarHost {
             let model_changed = lane
                 .model
                 .update(core, &lane.inputs, &machine_changes, now_ms);
+            // What nothing lists still has its strips.
+            if lane.left_out != lane.model.left_out() {
+                lane.left_out = lane.model.left_out().to_vec();
+                moved = true;
+            }
             let carry_same = lane.cached_populated
                 && lane
                     .cached_hud
@@ -612,51 +645,41 @@ impl UnifiedSidebarHost {
             lane.cached_menu_host = Some(menu_host.clone());
             lane.cached_populated = true;
         }
-        moved
+        self.moved |= moved;
     }
 
-    /// Every machine's list, for Ghostex Flow's lanes (flow_lanes.rs).
+    /// Every machine's list and what it leaves out, for Ghostex Flow's strips (flow_lanes.rs).
     #[cfg_attr(ghostex_web, allow(dead_code))]
     pub(super) fn lane_views(
         &self,
-    ) -> impl Iterator<Item = (&MachineId, &ghostex_gx_core::SidebarView)> {
-        self.lanes
-            .iter()
-            .map(|(machine, lane)| (machine, lane.model.view()))
+    ) -> impl Iterator<Item = ghostex_gx_core::flow_lanes::FlowView<'_>> {
+        self.lanes.iter().map(|(machine, lane)| {
+            let model = &lane.model;
+            (machine, model.view(), Some(model.left_out()))
+        })
     }
 
-    /// The drawn row of a session and the group it is in, from the computer that lists it: its
-    /// coordinator's for a thread on another one, which knows what the thread is doing.
-    #[cfg_attr(ghostex_web, allow(dead_code))]
-    pub(crate) fn drawn_row(
+    /// Every computer's projects with all their chats, for Gx Air's sidebar (app/gx_air/).
+    #[cfg(not(ghostex_web))]
+    pub(crate) fn machine_groups(
         &self,
-        row: &ghostex_gx_core::SessionRow,
-    ) -> Option<(Arc<NativeSidebarSession>, Arc<NativeSidebarGroup>)> {
-        let own = row.key.as_ref().map(|key| &key.machine);
-        let held = |own_lane: bool| {
-            self.lanes
-                .iter()
-                .filter(move |(machine, _)| (Some(*machine) == own) == own_lane)
-                .find_map(|(_, lane)| {
-                    let session = lane.cached_sessions.get(&row.sidebar_session_id)?;
-                    let group = lane.cached_session_groups.get(&row.sidebar_session_id)?;
-                    Some((session.clone(), lane.cached_groups.get(group)?.clone()))
-                })
-        };
-        held(false).or_else(|| held(true))
+    ) -> impl Iterator<
+        Item = (
+            &ghostex_gx_core::GroupCore,
+            Vec<&ghostex_gx_core::SessionRow>,
+        ),
+    > {
+        self.lanes
+            .values()
+            .flat_map(|lane| lane.model.built_groups())
     }
 
-    /// A project's group on the computer that lists it, without its rows.
-    #[cfg_attr(ghostex_web, allow(dead_code))]
-    pub(super) fn group(&self, group_id: &str) -> Option<&Arc<NativeSidebarGroup>> {
-        let mut lanes = self.lanes.values();
-        lanes.find_map(|lane| lane.cached_groups.get(group_id))
-    }
-
-    /// Lets the lists go; the next update builds them again.
-    #[cfg_attr(ghostex_web, allow(dead_code))]
-    pub(super) fn forget_lanes(&mut self) {
-        self.lanes.clear();
+    /// The menu of a project as its own computer's list has it.
+    #[cfg(not(ghostex_web))]
+    pub(crate) fn machine_group_menu(&self, group_id: &str) -> Option<Arc<Value>> {
+        self.lanes
+            .values()
+            .find_map(|lane| Some(lane.cached_groups.get(group_id)?.menu.clone()))
     }
 
     /// Brings every machine's list up to date with `changes` and builds the Unified list.
@@ -673,15 +696,12 @@ impl UnifiedSidebarHost {
         self.ensure_saved_read();
         let store = core.presentation();
         let machines = unified_machines(core, list_inputs);
-        self.update_lanes(
-            core,
-            list_inputs,
-            &machines,
-            changes,
-            menu_host,
-            hud,
-            now_ms,
-        );
+        // With the ones out of reach, whose chats Ghostex Flow keeps in their strips.
+        let all = match self.keeps_out_of_reach {
+            true => flow_machines(core, list_inputs),
+            false => machines.clone(),
+        };
+        self.update_lanes(core, list_inputs, &all, changes, menu_host, hud, now_ms);
 
         if let Some(project_id) = self.pending_project.clone() {
             let views: Vec<&ghostex_gx_core::SidebarView> = machines
@@ -758,31 +778,26 @@ impl UnifiedSidebarHost {
         }
         self.all_repos.clone_from(&view.options.repos);
         let repo_menu_groups = repo_menu_groups(&view.options.repos, &self.lanes);
-        // One icon per repository: the first of its projects, on any machine, that has one.
-        let mut icons: HashMap<String, Arc<gpui::Image>> = HashMap::new();
-        for row in view
-            .drafts
+        // One icon per repository, from the project gx-core picks for it (unified_sidebar/repo_icon.rs).
+        let icons: HashMap<String, ProjectMark> = view
+            .repo_icons
             .iter()
-            .chain(&view.pinned)
-            .chain(&view.active)
-            .chain(&view.working)
-            .chain(&view.snoozed)
-            .chain(&view.parked)
-        {
-            if icons.contains_key(&row.repo.key) {
-                continue;
-            }
-            let icon = self
-                .lanes
-                .get(&row.machine)
-                .and_then(|lane| lane.cached_groups.get(&row.group.core.group_id))
-                .and_then(|group| project_icon(group.project_context.as_ref()));
-            if let Some(icon) = icon {
-                icons.insert(row.repo.key.clone(), icon);
-            }
+            .filter_map(|(key, (machine, group_id))| {
+                let group = self.lanes.get(machine)?.cached_groups.get(group_id)?;
+                let mut icon = ProjectMark::of_context(group.project_context.as_ref())?;
+                if let ProjectMark::Tile(tile) = &mut icon {
+                    // The project's own letter, not the first one of the repository's name.
+                    tile.letter = Some(tile.letter_for(&group.title));
+                }
+                Some((key.clone(), icon))
+            })
+            .collect();
+        for repo in &view.options.repos {
+            match icons.get(&repo.key) {
+                Some(icon) => self.repo_icons.insert(repo.key.clone(), icon.clone()),
+                None => self.repo_icons.remove(&repo.key),
+            };
         }
-        self.repo_icons
-            .extend(icons.iter().map(|(key, icon)| (key.clone(), icon.clone())));
         let repo_icons = filter
             .repos
             .iter()
@@ -1085,13 +1100,32 @@ impl UnifiedSidebarHost {
     }
 }
 
-/// This computer always, then every remote machine the host feeds into the store, under the names
-/// their tabs carry.
+/// This computer always, then every connected machine the host feeds into the store, under the
+/// names their tabs carry.
 pub(super) fn unified_machines(
     core: &Core,
     list_inputs: &SidebarInputs,
 ) -> Vec<(MachineId, String)> {
-    let store = core.presentation();
+    // A computer that is not connected gives no cards.
+    machines_that(list_inputs, |machine| {
+        unified_shows_machine(core.presentation(), machine)
+    })
+}
+
+/// The machines whose chats Ghostex Flow lists.
+///
+/// CDXC:Islands 2026-12-24 DECISION: User (Q98) picked "Keep them, faded, as in Classic" for the chats of a computer that is not connected. So Flow lists the last chats it knew there, faded, and nothing they said last counts as running or waiting. The Unified list leaves them out (CDXC:Sidebar 2026-11-05 in gx-core unified_sidebar/machines.rs), which Flow did too until then.
+#[cfg_attr(ghostex_web, allow(dead_code))]
+pub(super) fn flow_machines(core: &Core, list_inputs: &SidebarInputs) -> Vec<(MachineId, String)> {
+    machines_that(list_inputs, |machine| {
+        core.presentation().loaded(machine).is_some()
+    })
+}
+
+fn machines_that(
+    list_inputs: &SidebarInputs,
+    shows: impl Fn(&MachineId) -> bool,
+) -> Vec<(MachineId, String)> {
     let mut machines: Vec<(MachineId, String)> = vec![(MachineId::Local, "Local".to_string())];
     for tab in &list_inputs.host.machines {
         if tab.machine_id == LOCAL_MACHINE_ID {
@@ -1099,8 +1133,7 @@ pub(super) fn unified_machines(
             continue;
         }
         let machine = MachineId::Remote(tab.machine_id.clone());
-        // A computer that is not connected gives no cards (`unified_shows_machine`).
-        if tab.fed && !tab.this_computer && unified_shows_machine(store, &machine) {
+        if tab.fed && !tab.this_computer && shows(&machine) {
             machines.push((machine, tab.label.clone()));
         }
     }
@@ -1153,6 +1186,10 @@ fn drawn_reveal_spot(
         Some(spot(shelf.shelf, &group.repo_key))
     })
 }
+
+/// How long after its start a session is revealed as a new one (as `CREATED_ATTACH_WINDOW` in
+/// create/focus_created.rs).
+const NEW_SESSION_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The newest reveal's row (`UnifiedSidebarHost::reveal_watch`).
 struct RevealWatch {
@@ -1210,7 +1247,7 @@ impl UnifiedSidebarHost {
 
     /// Where a row the drawn list does not show would sit: a thread inside a folded coordinator,
     /// behind an older-threads row, or a card or thread the filter leaves out (lifted with
-    /// `UnifiedFilter::admitting`). It builds the list again with the current filter and, when
+    /// `UnifiedFilter::admitting`, or joined with `UnifiedFilter::joining` when it is new). It builds the list again with the current filter and, when
     /// that does not hold the row, with nothing filtering, which a reveal pays only when the drawn
     /// list does not draw the row.
     fn hidden_reveal(
@@ -1250,7 +1287,11 @@ impl UnifiedSidebarHost {
             let found = find_unified_row(view, sidebar_session_id)?;
             // A thread the filter keeps only for a sibling's sake is shown once the filter lets
             // it through too.
-            let filter = self.filter.admitting(found.row);
+            let filter = if self.is_new_session(sidebar_session_id) {
+                self.filter.joining(found.row)
+            } else {
+                self.filter.admitting(found.row)
+            };
             Some(HiddenReveal {
                 spot: found.reveal_spot(),
                 filter,
@@ -1301,20 +1342,70 @@ impl UnifiedSidebarHost {
 }
 
 impl GhostexGpuiApp {
-    /// The list moved: rebuild the Unified sidebar when it is the one selected, or let it go when
-    /// it is not. `changes` is what the store changed since the previous call.
+    /// The list moved: the Unified sidebar follows, and the strips of Ghostex Flow, which read the
+    /// same list of every computer (flow_lanes.rs). `changes` is what the store changed since the
+    /// previous call.
     pub(crate) fn gx_store_unified_sidebar_changed(
+        &mut self,
+        changes: &ChangeSummary,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.gx_store.unified_sidebar.moved = false;
+        #[cfg(not(ghostex_web))]
+        {
+            self.gx_store.unified_sidebar.keeps_out_of_reach =
+                self.islands_on() || self.gx_air_on();
+        }
+        self.gx_store_rebuild_unified_sidebar(changes, cx);
+        #[cfg(not(ghostex_web))]
+        {
+            self.gx_store_read_machine_lists(changes);
+            let moved = self.gx_store.unified_sidebar.moved;
+            self.gx_store_flow_strips_changed(moved, changes, cx);
+            self.gx_air_list_changed(cx);
+        }
+    }
+
+    /// Brings the lists of the computers up to date for Ghostex Flow and Gx Air while the Unified sidebar,
+    /// which does that itself, is not the one selected.
+    #[cfg(not(ghostex_web))]
+    fn gx_store_read_machine_lists(&mut self, changes: &ChangeSummary) {
+        let settings = &self.gx_store.sidebar_list.last_inputs.settings;
+        if settings.unified_sidebar {
+            return;
+        }
+        if !(self.islands_on() || self.gx_air_on()) {
+            // Nobody reads them now, so they would miss what changes until somebody does again.
+            self.gx_store.unified_sidebar.lanes.clear();
+            return;
+        }
+        let Some(hud) = self.gx_store_sidebar_hud() else {
+            self.gx_store.unified_sidebar.lanes.clear();
+            return;
+        };
+        let menu_host = self.gx_store_menu_host();
+        let store = &mut self.gx_store;
+        let inputs = &store.sidebar_list.last_inputs;
+        let machines = flow_machines(&store.core, inputs);
+        store.unified_sidebar.update_lanes(
+            &store.core,
+            inputs,
+            &machines,
+            changes,
+            &menu_host,
+            &hud,
+            super::host::now_ms(),
+        );
+    }
+
+    /// Rebuilds the Unified sidebar when it is the one selected, or lets it go when it is not.
+    fn gx_store_rebuild_unified_sidebar(
         &mut self,
         changes: &ChangeSummary,
         cx: &mut gpui::Context<Self>,
     ) {
         // Read with the Project sidebar selected too: the tray's project chip reads and writes it.
         self.gx_store.unified_sidebar.ensure_saved_read();
-        // Ghostex Flow draws its lanes in place of either sidebar's list (flow_lanes.rs).
-        #[cfg(not(ghostex_web))]
-        if self.gx_store_flow_sidebar_changed(changes, cx) {
-            return;
-        }
         if !self
             .gx_store
             .sidebar_list
@@ -1902,17 +1993,4 @@ fn repo_menu_groups(
             Some((repo.key.clone(), group.group_id.clone()))
         })
         .collect()
-}
-
-/// The project's own icon, as its Project sidebar header draws it: the one set for it, else the
-/// one found in its folder.
-fn project_icon(project_context: Option<&Value>) -> Option<Arc<gpui::Image>> {
-    project_context
-        .and_then(|project| {
-            project
-                .get("iconDataUrl")
-                .or_else(|| project.get("discoveredIconDataUrl"))
-        })
-        .and_then(Value::as_str)
-        .and_then(crate::app::native_sidebar::images::sidebar_image)
 }

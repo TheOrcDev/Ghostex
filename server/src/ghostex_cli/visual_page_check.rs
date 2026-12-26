@@ -76,7 +76,7 @@ const OWNER_PID_FILE: &str = "owner.pid";
 const STALE_SCRATCH_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Whether `ghostex visual check` was given a page rather than a block's JSON.
-pub(crate) fn is_page_file(file: &str) -> bool {
+pub fn is_page_file(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
     lower.ends_with(".html") || lower.ends_with(".htm")
 }
@@ -127,7 +127,7 @@ fn is_large_text(text_scale: f64) -> bool {
 
 /// `ghostex visual check <page.html> [--width N] [--text-scale P] [--light] [--screens] [--out file.png]`.
 /// Ends with an error when anything overflows or overlaps, so a script can rely on it.
-pub(crate) fn check_page_command(
+pub fn check_page_command(
     file: &str,
     width: Option<u32>,
     text_scale: Option<f64>,
@@ -746,6 +746,8 @@ return new Promise(function(done){
 /// - `overlap`: text drawn over other text, a fixed box included; the answered pill floats over
 ///   the page on purpose, so it counts only when it covers text or a control with the page
 ///   scrolled to its end, where the kit gives it room;
+/// - `offcentre`: a block of a `<gx-wide>` band, or an option card in it, whose mockups fill only
+///   one side of it, as when a second column wrapped under the first;
 /// - `ink`: how many of the page's characters show (`blank_finding`).
 ///
 /// Each of the others names the element by a CSS selector unique in the page.
@@ -812,7 +814,7 @@ function worst(e,left,right,leftOnly){
 }
 function name(node){if(node.nodeType!==3)return selector(node);var t=textSaid(node);return /"/.test(t)?"its text "+t:"its text \""+t+"\"";}
 function problems(){
-  var out={spill:[],clipped:[],unreachable:[],overlap:[]};if(!document.body)return out;
+  var out={spill:[],clipped:[],unreachable:[],overlap:[],offcentre:offcentre()};if(!document.body)return out;
   var all=document.body.querySelectorAll("*"),n=Math.min(all.length,LIMIT);
   for(var i=0;i<n;i++){
     var e=all[i];if(SKIP.test(e.tagName)||svgPart(e)||e.tagName==="svg")continue;
@@ -842,7 +844,7 @@ function problems(){
   var boxes=[],walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),t;
   while((t=walker.nextNode())&&boxes.length<6000){
     if(!t.data.trim())continue;var p=t.parentElement;
-    if(!p||p.closest("script,style,textarea,svg,noscript,template,select,.gx-tally,.gx-rowbar,.gx-send,.gx-bar-panels")||!visible(p))continue;
+    if(!p||p.closest("script,style,textarea,svg,noscript,template,select,.gx-tally,.gx-rowbar,.gx-send,.gx-float,.gx-bar-panels")||!visible(p))continue;
     var c=clipOf(p),fixed=fixedOf(p);
     textRects(t).forEach(function(r){
       var b={l:Math.max(r.left,c.l),t:Math.max(r.top,c.t),r:Math.min(r.right,c.r),b:Math.min(r.bottom,c.b)};
@@ -865,8 +867,8 @@ function problems(){
       if(out.overlap.length>=SHOWN)break;
     }
   }
-  /* The send bar has a row of its own at the top of the page, or flat on a phone's bottom edge (CDXC:SessionChat 2026-12-23 DECISION in kit/send_bar.js), so it covers no text or control where it rests: with the page at its start for the row at the top, at its end for the one at the bottom (between the two, the page scrolls behind it). The answered pill and the list bar of older kits rest at the end. */
-  Array.prototype.forEach.call(document.querySelectorAll(".gx-tally,.gx-rowbar,body>.gx-send"),function(pill){
+  /* The send bar has a row of its own at the top of the page, or flat on a phone's bottom edge (CDXC:SessionChat 2026-12-23 DECISION in kit/send_bar.js), so it covers no text or control where it rests: with the page at its start for the row at the top, at its end for the one at the bottom (between the two, the page scrolls behind it). Submit on a computer may float over the page until its end, where it has a strip of its own (CDXC:SessionChat 2026-12-25 DECISION there). The answered pill and the list bar of older kits rest at the end. */
+  Array.prototype.forEach.call(document.querySelectorAll(".gx-tally,.gx-rowbar,body>.gx-send,.gx-float"),function(pill){
   if(pill&&visible(pill)){
     var atEnd=!pill.classList.contains("gx-send")||document.documentElement.getAttribute("data-gx-bar")==="bottom";
     var se=document.scrollingElement||document.documentElement,was=se.scrollTop;se.scrollTop=atEnd?se.scrollHeight:0;
@@ -883,6 +885,34 @@ function problems(){
   });
   out.ink=ink();
   return out;
+}
+/* Blocks of a wide band whose mockups (the outermost painted boxes or pictures of a mockup's size) leave one side empty. Text and small controls may start at the left; a mockup that does so beside empty room looks lost. */
+function offcentre(){
+  var found=[];
+  function painted(e){
+    if(/^(IMG|SVG|CANVAS|VIDEO|IFRAME|PICTURE)$/i.test(e.tagName)||e.shadowRoot)return true;
+    var cs=getComputedStyle(e),b=rgba(cs.backgroundColor);
+    return !!(b&&b.a>0.02)||cs.backgroundImage!=="none"||cs.boxShadow!=="none"||(parseFloat(cs.borderLeftWidth)>0&&parseFloat(cs.borderRightWidth)>0);
+  }
+  function collect(e,into){
+    Array.prototype.forEach.call(e.children,function(c){
+      if(SKIP.test(c.tagName)||/^(P|H[1-6]|BUTTON|A|UL|OL|TABLE|PRE|GX-QUESTION)$/.test(c.tagName)||!visible(c))return;
+      var cs=getComputedStyle(c);if(cs.position==="absolute"||cs.position==="fixed")return;
+      if(painted(c)){var r=c.getBoundingClientRect();if(r.width>=240&&r.height>=80)into.push(r);}
+      else collect(c,into);
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("gx-wide>*,gx-wide>.gx-options>*"),function(e){
+    if(found.length>=SHOWN||!visible(e)||e.matches(".gx-options"))return;
+    var cs=getComputedStyle(e),r=e.getBoundingClientRect();
+    var left=r.left+parseFloat(cs.borderLeftWidth)+parseFloat(cs.paddingLeft),right=r.right-parseFloat(cs.borderRightWidth)-parseFloat(cs.paddingRight);
+    var boxes=[];collect(e,boxes);if(!boxes.length)return;
+    var l=Math.min.apply(null,boxes.map(function(b){return b.left;})),t=Math.max.apply(null,boxes.map(function(b){return b.right;}));
+    var before=l-left,after=right-t;
+    if(t-l>=(right-left)*0.8||Math.abs(before-after)<80)return;
+    found.push({element:selector(e),text:said(e),width:Math.round(right-left),filled:Math.round(t-l),left:Math.round(before),right:Math.round(after)});
+  });
+  return found;
 }
 /* How much of the page's own text a reader can see (characters, spaces aside): text that is hidden, see-through, the colour of what is behind it, or placed off the page does not count; the kit's own controls are left out. `media` is whether a picture, chart or frame shows. */
 function ink(){
@@ -1103,6 +1133,23 @@ pub(crate) fn problem_findings(report: &Value) -> Vec<String> {
                     text(item, "element"),
                     text(item, "culprit"),
                     px(item, "past"),
+                )
+            })
+            .collect(),
+    ));
+    findings.extend(group(
+        "Sits off centre with one side empty (a second column that did not fit wraps under the first). Centre the mockups (justify-content:center, or margin-inline:auto on a fixed width), or size the columns to fit:",
+        list("offcentre")
+            .iter()
+            .map(|item| {
+                format!(
+                    "`{}`{}, {:.0}px wide: its mockups fill {:.0}px, with {:.0}px empty on the left and {:.0}px on the right",
+                    text(item, "element"),
+                    said(item, "text"),
+                    px(item, "width"),
+                    px(item, "filled"),
+                    px(item, "left"),
+                    px(item, "right"),
                 )
             })
             .collect(),
@@ -2031,6 +2078,8 @@ mod tests {
             "<!doctype html><html><head><meta name=\"ghostex-page\" content=\"v2\"><title>Pick</title></head><body>{body}</body></html>"
         );
         let prepared = prepare_page(&html, dir.path()).expect("a prepared page");
+        // As every real check: browsers that all start at once can take longer than one may.
+        let _turn = limits::Turn::take().expect("a turn");
         let gate = Gate::open(&prepared.html).expect("a gate");
         let mut browser = Browser::start(
             &chrome,
@@ -2080,7 +2129,7 @@ mod tests {
     }
 
     /// What the kit tied and what is on the page, as JSON text.
-    const PICKS: &str = r#"JSON.stringify({kit:window.__ghostexKit,picks:Array.prototype.map.call(document.querySelectorAll(".gx-pick"),function(p){var h=p.parentElement;return{text:h.textContent.replace(/Pick$/,"").trim(),tag:h.tagName,last:h.lastElementChild===p};})})"#;
+    const PICKS: &str = r#"JSON.stringify({kit:window.__ghostexKit,picks:Array.prototype.map.call(document.querySelectorAll(".gx-pick"),function(p){var h=p.parentElement,n=h.querySelector(".gx-n");return{text:h.textContent.slice(n?n.textContent.length:0).replace(/Pick$/,"").trim(),tag:h.tagName,last:h.lastElementChild===p};})})"#;
 
     fn question(tag: &str, title: &str, choices: &[&str]) -> String {
         let choices = choices
@@ -2349,10 +2398,11 @@ mod tests {
     }
 
     /// What the page sends when its Send button is pressed, as JSON text (`ghostex.submit` caught).
+    /// `__press` stands for the reader: a script's own click sends nothing.
     const SENT: &str = r#"(function(){var sent=null;ghostex.submit=function(out){sent=out;return Promise.resolve({});};
-      document.querySelector(".gx-send-button").click();return JSON.stringify({sent:sent,keys:sent?Object.keys(sent):[],notes:document.querySelectorAll(".gx-notes").length});})()"#;
+      ghostex.__press();document.querySelector(".gx-send-button").click();return JSON.stringify({sent:sent,keys:sent?Object.keys(sent):[],notes:document.querySelectorAll(".gx-notes").length});})()"#;
 
-    /// Every question page ends with the kit's "Anything else?" box, with only the main button after it when the page scrolls (the send bar has its own row outside the questions); its
+    /// Every question page ends with the kit's "Anything else?" box, with nothing after it (the send bar and Submit are outside the questions); its
     /// text arrives last under "Additional notes", and an empty box sends nothing extra
     /// (CDXC:SessionChat 2026-11-04 DECISION on KIT_SCRIPT).
     #[test]
@@ -2362,7 +2412,7 @@ mod tests {
             question("Q1", "Which layout?", &["Tabs", "One long page"])
         );
         let expression = format!(
-            r#"(function(){{var card=document.querySelector(".gx-notes"),next=card&&card.nextElementSibling;while(next&&(next.hidden||next.className==="gx-end"))next=next.nextElementSibling;
+            r#"(function(){{var card=document.querySelector(".gx-notes"),next=card&&card.nextElementSibling;while(next&&next.hidden)next=next.nextElementSibling;
               var empty=JSON.parse({SENT});
               return {{after:next&&next.className,bar:!!document.querySelector("body>.gx-send"),title:card&&card.querySelector(".gx-q-title").textContent,empty:empty}};}})()"#
         );

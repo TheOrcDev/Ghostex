@@ -111,9 +111,12 @@ pub const CLI_PROXY_API: &str = "cliProxyApi";
 /// Floating Capture (the floating button over every app, its capture hotkeys, the Floating Capture
 /// section of Settings > Integrations). Experimental; its switch is `ghostexCaptureEnabled`.
 pub const FLOATING_CAPTURE: &str = "floatingCapture";
-/// Ghostex Flow (the rail's two window buttons and the lanes of chats, terminals and web pages the second one shows); its
+/// Ghostex Flow (the rail's two window buttons and the strips of chats, terminals and web pages the second one shows); its
 /// switch is `islandsEnabled`. Beta, macOS only, off by default.
 pub const ISLANDS: &str = "islands";
+/// Gx Air (the simple window over the same chats: apps/desktop/src/app/gx_air/); its switch is
+/// `gxAirEnabled`. Beta, off by default.
+pub const GX_AIR: &str = "gxAir";
 
 fn entry(id: &str) -> Option<&'static J> {
     GHOSTEX_OFFICIAL_EXTENSIONS
@@ -233,6 +236,20 @@ pub fn switchable_id(id: &str) -> Option<&'static str> {
     entry(id)
         .filter(|entry| entry.get("settingsKey").is_some())
         .and_then(|entry| entry.get("id").and_then(J::as_str))
+}
+
+/// The id and title of every built-in extension with an on/off switch, in catalog order.
+pub fn switchable() -> impl Iterator<Item = (&'static str, &'static str)> {
+    GHOSTEX_OFFICIAL_EXTENSIONS
+        .as_array()
+        .iter()
+        .filter(|entry| entry.get("settingsKey").is_some())
+        .filter_map(|entry| {
+            Some((
+                entry.get("id").and_then(J::as_str)?,
+                entry.get("title").and_then(J::as_str)?,
+            ))
+        })
 }
 
 /// The ids of every built-in extension with an on/off switch that is on and whose gate is open,

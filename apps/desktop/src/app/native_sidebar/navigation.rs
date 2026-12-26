@@ -423,7 +423,7 @@ impl GhostexGpuiApp {
         // The menu as a press on its button opens it: without Add Project while that button is in
         // the row, and without the panels that are switched off (`native_sidebar_more_menu_now`).
         let more_menu_now = self.native_sidebar_more_menu_now(
-            self.native_sidebar.own_more_menu(&snapshot),
+            &snapshot.more_menu,
             add_project,
             snapshot.commands_shortcut.as_deref(),
             cx,
@@ -480,7 +480,7 @@ impl GhostexGpuiApp {
                     div()
                         .id("native-sidebar-add-project")
                         .role(gpui::Role::Button)
-                        .aria_label("Add project")
+                        .aria_label(ghostex_i18n::tr("Add project"))
                         .when(cfg!(target_os = "windows"), |button| button.occlude())
                         .h(px(SIDEBAR_TOP_ROW_BUTTON_HEIGHT * scale))
                         .w(px(SIDEBAR_TOP_ROW_BUTTON_WIDTH * scale))
@@ -516,9 +516,9 @@ impl GhostexGpuiApp {
                         .managed_discrete_tooltip_with_placement(
                             ManagedTooltipPlacement::Right,
                             tooltip_delay,
-                            |window, cx| {
+                            move |window, cx| {
                                 super::tooltips::sidebar_style_tooltip(
-                                    "Add project".to_string(),
+                                    ghostex_i18n::tr("Add project").to_string(),
                                     window,
                                     cx,
                                 )

@@ -101,8 +101,8 @@ impl GhostexGpuiApp {
         */
         let workspace_width = command_pane_workspace_width(
             window,
-            self.sidebar_width,
-            self.sidebar_layout_collapsed(),
+            self.sidebar_extent_at_rest(),
+            self.sidebar_rail_width(),
         );
         let layout_plan = command_pane_workspace_layout_plan(
             self.command_pane.mode,

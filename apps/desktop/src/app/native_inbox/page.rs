@@ -3,18 +3,21 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use ghostex_gx_core::{InboxList, InboxProject, SessionKey, project_sidebar_icon_data_url};
-use gpui::{
-    AnyElement, Context, FocusHandle, IntoElement as _, KeyDownEvent, ScrollHandle, Styled as _,
-    WeakEntity, Window, img, px,
+use ghostex_gx_core::{
+    InboxList, InboxProject, MachineId, SessionKey, project_sidebar_icon_data_url,
+    project_sidebar_icon_tile,
 };
+use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, ScrollHandle, WeakEntity, Window};
 use serde_json::Value;
 use web_time::{Duration, Instant};
 
-use super::parts::letter_tile;
+use super::motion::SplitMotion;
+use super::parts::at;
+use super::run::RunView;
 use crate::GhostexGpuiApp;
 use crate::app::gx_store::InboxItemRef;
 use crate::app::native_sidebar::images::sidebar_image;
+use crate::app::native_sidebar::project_tile::{ProjectMark, project_icon_element};
 use crate::app::window::native_modal_kit::ModalPalette;
 
 /// How long answers stay still after the rows moved, so a click meant for one row never lands on
@@ -33,6 +36,8 @@ pub(crate) struct InboxPage {
     pub(super) finished: HashSet<String>,
     /// The rows whose whole command or details show, by [`row_key`].
     pub(super) whole: HashSet<String>,
+    /// The width of every row's age ([`super::rows::ages_width`]), measured before the rows are drawn.
+    pub(super) ages_width: gpui::Pixels,
     pub(super) snoozed_open: bool,
     pub(super) muted_open: bool,
     /// The rows as last drawn, and when they last moved.
@@ -41,6 +46,23 @@ pub(crate) struct InboxPage {
     /// Where the Projects button and each project's ⋯ were last painted.
     pub(super) projects_button: crate::app::native_sidebar::menus::MenuOwner,
     pub(super) page_bounds: crate::app::native_sidebar::menus::MenuOwner,
+    pub(super) run_view: RunView,
+    pub(super) split: SplitMotion,
+    /// The run's cards and their background (run/deck.rs). Kept between runs, so the next one opens
+    /// on its background at once.
+    pub(super) deck: crate::app::native_chat::card_deck::CatchUpLook,
+    /// In Flow, which draws the page's ground itself (islands/inbox.rs).
+    pub(crate) in_flow: Option<InFlow>,
+    /// In Gx Air, whose ground shows through the page (gx_air/ground.rs).
+    pub(crate) in_gx_air: bool,
+}
+
+/// The top row in Flow, where it is at the window's top as a chat's bar is.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct InFlow {
+    pub(crate) height: f32,
+    /// How far it starts past the window's lights.
+    pub(crate) past_lights: f32,
 }
 
 /// A row's name in the page's own state.
@@ -79,12 +101,18 @@ impl InboxPage {
             folded: HashSet::new(),
             finished: HashSet::new(),
             whole: HashSet::new(),
+            ages_width: gpui::px(0.0),
             snoozed_open: false,
             muted_open: false,
             drawn: Vec::new(),
             moved: Instant::now(),
             projects_button: Default::default(),
             page_bounds: Default::default(),
+            run_view: Default::default(),
+            split: Default::default(),
+            deck: Default::default(),
+            in_flow: None,
+            in_gx_air: false,
         }
     }
 
@@ -102,21 +130,40 @@ impl InboxPage {
         p: &ModalPalette,
         cx: &gpui::App,
     ) -> AnyElement {
-        let icon = self.app.upgrade().and_then(|app| {
+        self.tile_of(&project.machine, &project.project_id, &project.name, p, cx)
+    }
+
+    pub(super) fn tile_of(
+        &self,
+        machine: &MachineId,
+        project_id: &str,
+        name: &str,
+        p: &ModalPalette,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let mark = self.app.upgrade().and_then(|app| {
             let presentation = app.read(cx).gx_store.core.presentation();
-            project_sidebar_icon_data_url(
-                presentation.machine(&project.machine)?,
-                &project.project_id,
-            )
+            let machine = presentation.machine(machine)?;
+            match project_sidebar_icon_tile(machine, project_id) {
+                Some(tile) => Some(ProjectMark::Tile(tile)),
+                None => project_sidebar_icon_data_url(machine, project_id)
+                    .and_then(|url| sidebar_image(&url))
+                    .map(ProjectMark::Picture),
+            }
         });
-        match icon.as_deref().and_then(sidebar_image) {
-            Some(image) => img(image).size(px(16.0)).flex_shrink_0().into_any_element(),
-            None => letter_tile(&project.name, p).into_any_element(),
-        }
+        project_icon_element(mark.as_ref(), name, p.light, at(1.0).as_f32())
     }
 
     /// Notes the rows this draw shows; whether they moved since the last one.
     pub(super) fn note_rows(&mut self, list: &InboxList) {
+        let print = |project: &InboxProject, row: &Value| {
+            format!(
+                "{}:{}",
+                row_key(project, row),
+                row["offer"].as_str().unwrap_or_default()
+            )
+        };
+        let suggestions = list.suggestions();
         let rows: Vec<String> = list
             .shown()
             .flat_map(|project| {
@@ -126,14 +173,9 @@ impl InboxPage {
                     .iter()
                     .chain(&project.review)
                     .chain(project.finished.iter().filter(move |_| finished))
-                    .map(move |row| {
-                        format!(
-                            "{}:{}",
-                            row_key(project, row),
-                            row["offer"].as_str().unwrap_or_default()
-                        )
-                    })
+                    .map(move |row| print(project, row))
             })
+            .chain((suggestions.iter()).map(|(project, row)| print(project, row)))
             .collect();
         if rows != self.drawn {
             self.drawn = rows;
@@ -190,9 +232,15 @@ impl InboxPage {
     pub(super) fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(run) = self.run(cx) {
+            if self.on_run_key(&run, event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
             return;
         }

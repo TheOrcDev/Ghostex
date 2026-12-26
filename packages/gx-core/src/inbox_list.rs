@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 
-use crate::keys::{MachineId, SessionKey};
+use crate::keys::MachineId;
 
 pub const INBOX_READ_ENDPOINT: &str = "/api/readInbox";
 pub const INBOX_UPDATE_ENDPOINT: &str = "/api/updateInbox";
@@ -46,7 +46,19 @@ pub struct InboxProject {
     /// words between the pings and the rest of what is finished.
     pub review: Vec<Value>,
     pub finished: Vec<Value>,
+    /// What its agents suggest. A gxserver from before 2026-12-26 lists none.
+    pub suggestions: Vec<Value>,
     pub snoozed: Vec<Value>,
+    /// Whether its gxserver can mark its pings read.
+    pub marks_pings_read: bool,
+}
+
+/// Secret requests lead what is urgent, the oldest of them first, whichever project they are from
+/// (CDXC:Secrets 2026-12-25 in gx-chat-core `extras/secret_requests.rs`); the rest keeps its order.
+pub(crate) fn secrets_first(row: &Value) -> (bool, i64) {
+    let secret = row["kind"] == "secret";
+    let at = row["at"].as_i64().filter(|_| secret);
+    (!secret, at.unwrap_or(0))
 }
 
 impl InboxProject {
@@ -59,8 +71,24 @@ impl InboxProject {
         )
     }
 
+    /// A saved answer stays in the Inbox to copy. No chat is waiting for it.
+    pub fn pending_pings(&self) -> usize {
+        self.pings
+            .iter()
+            .filter(|row| row["kind"] != "savedAnswer")
+            .count()
+    }
+
     pub fn open(&self) -> usize {
-        self.pings.len() + self.review.len() + self.finished.len()
+        self.pings.len() + self.review.len() + self.finished.len() + self.suggestions.len()
+    }
+
+    /// Everything open in it, in the order the list shows it.
+    pub fn rows(&self) -> impl Iterator<Item = &Value> {
+        (self.pings.iter())
+            .chain(&self.review)
+            .chain(&self.finished)
+            .chain(&self.suggestions)
     }
 }
 
@@ -70,104 +98,13 @@ pub struct InboxList {
     pub projects: Vec<InboxProject>,
     /// The offline computers that had something waiting when last read.
     pub offline: Vec<String>,
+    /// Every computer whose rows are left out while it is offline.
+    pub away: Vec<MachineId>,
     /// Whether any computer has answered yet.
     pub loaded: bool,
 }
 
-/// One chat a Catch up through every project opens.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InboxStop {
-    pub session: SessionKey,
-    pub project: String,
-    /// The chat's name, for a project with more than one.
-    pub chat: String,
-    pub pings: usize,
-    pub review: usize,
-    pub finished: usize,
-}
-
-/// The number of a list's kind, in the order the list shows them.
-#[derive(Clone, Copy)]
-enum Waits {
-    Ping,
-    Review,
-    Finished,
-}
-
-impl InboxStop {
-    /// "1 ping, 1 to review, 2 finished".
-    pub fn waits(&self) -> String {
-        let pings = match self.pings {
-            0 => None,
-            1 => Some("1 ping".to_string()),
-            count => Some(format!("{count} pings")),
-        };
-        let review = (self.review > 0).then(|| format!("{} to review", self.review));
-        let finished = (self.finished > 0).then(|| format!("{} finished", self.finished));
-        pings
-            .into_iter()
-            .chain(review)
-            .chain(finished)
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// The stop as the run before it names it (gx-chat-core `inbox_catch_up/tour.rs`).
-    pub fn next_value(&self, after: &InboxStop) -> Value {
-        let same = self.session.machine == after.session.machine
-            && self.session.project_id == after.session.project_id;
-        serde_json::json!({
-            "name": if same && !self.chat.is_empty() { &self.chat } else { &self.project },
-            "waits": self.waits(),
-            "sameProject": same,
-        })
-    }
-}
-
 impl InboxList {
-    /// The chats a Catch up goes through: project by project as the list shows them, and in each
-    /// the chats with pings, then those with something to review, then the rest.
-    pub fn stops(&self) -> Vec<InboxStop> {
-        let mut stops: Vec<InboxStop> = Vec::new();
-        for project in self.shown() {
-            let first = stops.len();
-            let rows = (project.pings.iter().map(|row| (row, Waits::Ping)))
-                .chain(project.review.iter().map(|row| (row, Waits::Review)))
-                .chain(project.finished.iter().map(|row| (row, Waits::Finished)));
-            for (row, waits) in rows {
-                let id = row["sessionId"].as_str().unwrap_or_default();
-                if id.is_empty() {
-                    continue;
-                }
-                let at = stops[first..]
-                    .iter()
-                    .position(|stop| stop.session.session_id == id)
-                    .map(|at| first + at)
-                    .unwrap_or_else(|| {
-                        stops.push(InboxStop {
-                            session: SessionKey {
-                                machine: project.machine.clone(),
-                                project_id: project.project_id.clone(),
-                                session_id: id.to_string(),
-                            },
-                            project: project.name.clone(),
-                            chat: row["chat"].as_str().unwrap_or_default().to_string(),
-                            pings: 0,
-                            review: 0,
-                            finished: 0,
-                        });
-                        stops.len() - 1
-                    });
-                match waits {
-                    Waits::Ping => stops[at].pings += 1,
-                    Waits::Review => stops[at].review += 1,
-                    Waits::Finished => stops[at].finished += 1,
-                }
-            }
-        }
-        stops
-    }
-
     /// The projects the list shows: neither muted nor left out, with something open.
     pub fn shown(&self) -> impl Iterator<Item = &InboxProject> {
         self.projects
@@ -175,13 +112,41 @@ impl InboxList {
             .filter(|project| !project.muted && !project.left_out && project.open() > 0)
     }
 
+    /// The rows an agent has stopped for, with their project, for the Urgent group on top of the
+    /// list. One thing in the whole Inbox needs no group.
+    pub fn urgent(&self) -> Vec<(&InboxProject, &Value)> {
+        if self.shown().map(InboxProject::open).sum::<usize>() < 2 {
+            return Vec::new();
+        }
+        let mut rows: Vec<(&InboxProject, &Value)> = self
+            .shown()
+            .flat_map(|project| project.pings.iter().map(move |row| (project, row)))
+            .filter(|(_, row)| row["urgent"] == true)
+            .collect();
+        rows.sort_by_key(|(_, row)| secrets_first(row));
+        rows
+    }
+
+    /// What the agents of the projects shown suggest, with their project, for the group under them.
+    pub fn suggestions(&self) -> Vec<(&InboxProject, &Value)> {
+        self.shown()
+            .flat_map(|project| project.suggestions.iter().map(move |row| (project, row)))
+            .collect()
+    }
+
     /// The number on the sidebar's Inbox row.
     pub fn count(&self) -> usize {
         self.shown().map(|project| project.unread).sum()
     }
 
+    /// How much the main Catch up goes through: everything but what is finished, which has one of
+    /// its own.
+    pub fn to_catch_up(&self) -> usize {
+        self.pings() + self.review() + self.suggestions().len()
+    }
+
     pub fn pings(&self) -> usize {
-        self.shown().map(|project| project.pings.len()).sum()
+        self.shown().map(InboxProject::pending_pings).sum()
     }
 
     pub fn review(&self) -> usize {
@@ -208,9 +173,10 @@ impl InboxList {
             .flat_map(|project| project.snoozed.iter().map(move |row| (project, row)))
     }
 
-    /// "8 need you, 2 to review, 5 finished".
+    /// "8 need you, 2 to review, 1 suggestion, 5 finished".
     pub fn summary(&self) -> String {
         let (pings, review, finished) = (self.pings(), self.review(), self.finished());
+        let suggestions = self.suggestions().len();
         let mut parts = Vec::new();
         match pings {
             0 => {}
@@ -219,6 +185,11 @@ impl InboxList {
         }
         if review > 0 {
             parts.push(format!("{review} to review"));
+        }
+        match suggestions {
+            0 => {}
+            1 => parts.push("1 suggestion".to_string()),
+            _ => parts.push(format!("{suggestions} suggestions")),
         }
         if finished > 0 {
             parts.push(format!("{finished} finished"));
@@ -284,11 +255,14 @@ pub fn joined_inbox(machines: &[MachineInbox<'_>]) -> InboxList {
                     pings: rows(project, "pings"),
                     review,
                     finished,
+                    suggestions: rows(project, "suggestions"),
                     snoozed: rows(project, "snoozed"),
+                    marks_pings_read: project["marksPingsRead"] == true,
                 }
             })
             .collect();
         if !computer.online {
+            joined.away.push(computer.machine.clone());
             let waits = projects
                 .iter()
                 .any(|project| !project.muted && !project.left_out && project.open() > 0);

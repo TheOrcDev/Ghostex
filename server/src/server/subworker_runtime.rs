@@ -1,5 +1,6 @@
 //! Watches the subworkers (server/src/agents/subworker_links/): keeps each one's state for the sidebar,
-//! passes a subworker's question to its worker, moves a subworker up when its worker closes first, and
+//! passes a subworker's question to its worker, marks its finished turn seen once its worker's chat
+//! was read, moves a subworker up when its worker closes first, and
 //! closes a finished one once its worker is done.
 
 use super::*;
@@ -7,9 +8,10 @@ use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::agents::subworker_links::{
-    asked_to_close, backfill_subworker_links, coordinator_above, list_subworker_links,
-    move_subworker, remove_subworker_link, set_subworker_reported_prompt, set_subworker_state,
-    subworker_state, SubworkerLink, SUBWORKER_SESSIONS_ENDPOINT,
+    asked_to_close, backfill_subworker_links, coordinator_above, finished_before,
+    list_subworker_links, mark_chats_opened_by_agents, move_subworker, opener_seen_ms,
+    remove_subworker_link, set_subworker_reported_prompt, set_subworker_state, subworker_state,
+    take_seen_there, SubworkerLink, SUBWORKER_SESSIONS_ENDPOINT,
 };
 use crate::coordinators::{
     agent_message, report_body, waiting_prompt, MessageSender, SessionKey, ThreadReport,
@@ -65,6 +67,7 @@ pub(crate) fn start_subworker_runtime(state: Arc<AppState>) {
                         let repository =
                             DomainRepository::new(&db, state.metadata.server_id.as_str());
                         backfill_subworker_links(&db, &repository);
+                        mark_chats_opened_by_agents(&db, &repository);
                     }
                 })
                 .await;
@@ -343,11 +346,26 @@ fn tick_local(state: &AppState, memory: &mut Memory) -> Vec<Question> {
                 ));
             }
         }
+        if crate::coordinators::is_finished_unseen(&session)
+            && opener_read_ms(&repository, &link.opener_key())
+                .is_some_and(|seen_ms| finished_before(&session, seen_ms))
+        {
+            crate::coordinators::mark_finished_turn_seen(state, &key);
+        }
         let closable = opener.done && link.closed_at.is_none() && is_finished(seen.as_str());
         let memory_key = subworker_key(&link);
         if memory.may_close(&memory_key, closable) && !close_if_safe(state, &db, &repository, &link)
         {
             memory.retry_at.insert(memory_key, now_ms() + RETRY_MS);
+        }
+    }
+    // Subworkers here whose opener on another computer was read.
+    for (key, seen_ms) in take_seen_there() {
+        if matches!(
+            repository.get_session(&key.0, &key.1),
+            Ok(Some(session)) if finished_before(&session, seen_ms)
+        ) {
+            crate::coordinators::mark_finished_turn_seen(state, &key);
         }
     }
     // Subworkers here of openers on other computers, once their computer asked.
@@ -377,6 +395,11 @@ fn tick_local(state: &AppState, memory: &mut Memory) -> Vec<Question> {
     questions
 }
 
+/// When the user last saw everything in the opener's chat ([`opener_seen_ms`]).
+fn opener_read_ms(repository: &DomainRepository<'_>, opener: &SessionKey) -> Option<i64> {
+    opener_seen_ms(&repository.get_session(&opener.0, &opener.1).ok()??)
+}
+
 fn close_if_safe(
     state: &AppState,
     db: &rusqlite::Connection,
@@ -401,7 +424,7 @@ fn close_if_safe(
 }
 
 /// Closes a finished subworker as a session's own Close does, unless anything speaks for keeping it
-/// (subworker_keep_open.rs). Whether it closed.
+/// (session_keep_open.rs). Whether it closed.
 fn close_session_if_safe(
     state: &AppState,
     db: &rusqlite::Connection,
@@ -410,29 +433,9 @@ fn close_session_if_safe(
     opener_ref: &str,
     shared_folder: Option<&str>,
 ) -> bool {
-    if super::subworker_keep_open::keep_open_reason(db, repository, key, shared_folder).is_some() {
-        return false;
-    }
-    let mut params = Map::new();
-    for (name, value) in [
-        ("action", "close"),
-        ("projectId", key.0.as_str()),
-        ("sessionId", key.1.as_str()),
-        ("reason", "subworkerFinished"),
-        ("closeSource", "server.subworkerFinished"),
-        ("closedByRef", opener_ref),
-    ] {
-        params.insert(name.to_string(), json!(value));
-    }
-    dispatch_zmx_lifecycle_http_blocking(
-        state,
-        "/api/transitionSession".to_string(),
-        Uuid::new_v4().to_string(),
-        params,
-    )
-    .response
-    .status()
-    .is_success()
+    super::session_keep_open::subworker_keep_open_reason(db, repository, key, shared_folder)
+        .is_none()
+        && super::session_keep_open::close_by_itself(state, key, "subworkerFinished", opener_ref)
 }
 
 fn tick_remote(state: &AppState, memory: &mut Memory) -> Vec<Question> {
@@ -460,10 +463,17 @@ fn tick_remote(state: &AppState, memory: &mut Memory) -> Vec<Question> {
         else {
             continue;
         };
-        let mut close = Vec::new();
+        let (mut close, mut read) = (Vec::new(), Vec::new());
         for link in &links {
             let opener = opener_of(&db, &repository, &link.opener_key());
             move_up(state, &db, &repository, link, &opener);
+            if let Some(seen_ms) = opener_read_ms(&repository, &link.opener_key()) {
+                read.push(json!({
+                    "projectId": link.project_id,
+                    "sessionId": link.session_id,
+                    "seenAtMs": seen_ms,
+                }));
+            }
             if memory.may_close(
                 &subworker_key(link),
                 opener.done && is_finished(link.state.as_str()),
@@ -489,6 +499,7 @@ fn tick_remote(state: &AppState, memory: &mut Memory) -> Vec<Question> {
                 "openers": openers,
                 "subworkers": links.iter().map(|link| json!({ "projectId": link.project_id, "sessionId": link.session_id })).collect::<Vec<_>>(),
                 "close": close,
+                "seen": read,
             }),
         ) else {
             continue;

@@ -1,34 +1,50 @@
 //! An island's bar: which chat, terminal or page it shows and how that is doing, its tabs when it holds several, and
-//! on hover the buttons that fill the window with it or close it.
+//! its three dots and its close button. The one the user is in has the controls of Classic's header too (`bar_buttons`).
+//!
+//! CDXC:Islands 2026-12-26 DECISION:
+//! User: "for the flow panes we should never have them show the close button on the left side, it should always be on the top right pls even no matter the setting about placement of close button". So the close button is last in every bar, after the three dots, and Close buttons on the right (`closeButtonsOnRight`) has no say here. Since it is always in sight in the pane the user is in, it closes only the tab in front, and the pane with its last one; the three dots close all. Supersedes the same day's icon at the bar's start that turned into the close button under the pointer.
 
-use ghostex_islands_core::{Action, DragSource, Tile, Width};
+use ghostex_islands_core::{Action, ContentId, ContentKind, DragSource, Tile, TileId};
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
-    relative,
 };
+use gpui_component::ElementExt as _;
 
-use super::page_bar::{PAGE_CONTROLS_LEAST, PageFace};
-use super::stage::{CloseAsked, Face, Favicon, IslandsStage};
+use super::bar_buttons::{self, SlotLook};
+use super::page_bar::{OUTSIDE, PageAsked, PageFace, PageWish, page_controls_least};
+use super::stage::{AddTabAsked, CloseAsked, Face, Favicon, IslandsStage};
 use super::tabs::{BETWEEN, readable};
-use crate::app::consts::TITLEBAR_ICON_TERMINAL;
+use crate::app::consts::{TITLEBAR_ICON_DOTS, TITLEBAR_ICON_TERMINAL};
 use crate::app::helpers::*;
+use crate::app::model::TabSound;
 
 pub(super) const TEXT: f32 = 13.5;
 const BUTTON: f32 = 26.0;
 pub(super) const DOT: f32 = 8.0;
 const ICON: f32 = 15.4;
+/// Between an island's icon, title, dot and speaker.
+const ICON_GAP: f32 = 9.0;
 const SMALL_TEXT: f32 = 12.0;
 const SMALL_ICON: f32 = 12.0;
 const SMALL_GAP: f32 = 5.0;
 pub(super) const RADIUS: f32 = 6.0;
 /// Between its parts, and right of its buttons.
-const GAP: f32 = 2.0;
+pub(super) const GAP: f32 = 2.0;
 const END: f32 = 6.0;
 /// How much of the bar a page's title has at least.
 const LEAST: f32 = 0.2;
+/// What a chat's title or an island's tabs keep beside the header's controls, and the tabs beside a
+/// page's Annotate.
+const NAME_LEAST: f32 = 120.0;
 const BAR_GROUP: &str = "island-bar";
+
+/// CDXC:Islands 2026-12-25 DECISION:
+/// User: "what i wanted to show in these 3 dots at the top is the stuff related to the pane itself only (i saw these appear when i right clicked on the pane basically)" and "the 3 dots at the top need to come after the maximise/tile button there (from the left)". So they open the very menu a right-click on the bar does (`menu_items` in menu.rs). Supersedes 2026-12-24, when a chat's opened the chat's own menu. Since 2026-12-26 (bar_buttons.rs) every island has them, beside its close button, and fill is a row of theirs.
+pub(super) fn menu_trigger(id: TileId) -> String {
+    format!("island-menu:{}", id.0)
+}
 
 #[derive(Clone, PartialEq)]
 enum Icon {
@@ -36,8 +52,8 @@ enum Icon {
     Site(Favicon),
 }
 
-/// A tab's title, icon and dot.
-type TabLook = (SharedString, Option<Icon>, Option<Hsla>);
+/// A tab's title, icon, dot and speaker.
+type TabLook = (SharedString, Option<Icon>, Option<Hsla>, Option<TabSound>);
 
 /// All that a bar's looks depend on, to tell when a picture of it is out of date.
 #[derive(PartialEq)]
@@ -45,14 +61,20 @@ pub(super) struct BarLook {
     tabs: Vec<Option<TabLook>>,
     page: Option<PageFace>,
     active: usize,
+    /// The user is in it, and then what it has of the header's controls.
+    current: bool,
+    slots: Vec<SlotLook>,
     /// The theme's.
     ink: Hsla,
 }
 
-/// The agent's, a terminal's for one that runs none, or a page's own.
+/// The agent's, a view's, a terminal's for one that runs none, or a page's own.
 fn icon(face: &Face) -> Option<Icon> {
     if let Some(page) = &face.page {
         return Some(Icon::Site(page.favicon.clone()));
+    }
+    if let Some(path) = face.view_icon {
+        return Some(Icon::Drawn(path, titlebar_icon_color()));
     }
     match face.icon {
         Some(agent) => Some(Icon::Drawn(
@@ -73,6 +95,11 @@ pub(super) fn face_icon(face: &Face, size: f32) -> Option<AnyElement> {
         }
     };
     Some(div().flex_none().child(icon).into_any_element())
+}
+
+/// What a page's speaker says, while it has one.
+pub(super) fn sound(face: &Face) -> Option<TabSound> {
+    face.page.as_ref()?.sound
 }
 
 pub(super) fn dot(color: Hsla) -> Div {
@@ -118,14 +145,26 @@ pub(super) fn still_button(
     keys: &'static str,
 ) -> Stateful<Div> {
     let label = ghostex_i18n::tr(label).to_string();
-    let tip = SharedString::from(if keys.is_empty() {
+    let tip = if keys.is_empty() {
         label.clone()
     } else {
         format!(
             "{label} ({})",
             crate::hotkey_label::terminal_overlay_hotkey_chord_label(keys)
         )
-    });
+    };
+    button_that_says(id, icon, size, side, label.into(), tip.into())
+}
+
+/// The same with a tooltip that is not its name and a fixed key.
+pub(super) fn button_that_says(
+    id: &'static str,
+    icon: &'static str,
+    size: f32,
+    side: f32,
+    label: SharedString,
+    tip: SharedString,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -142,40 +181,101 @@ pub(super) fn still_button(
         .child(titlebar_svg_icon(icon, size, titlebar_icon_color()))
 }
 
+/// The speaker of a page, and the button it is.
+const SPEAKER_ICON: f32 = 12.0;
+pub(super) const SPEAKER: f32 = 16.0;
+
 impl IslandsStage {
+    /// The speaker of a page that is heard or muted, which mutes it and back.
+    pub(super) fn speaker(
+        &self,
+        page: ContentId,
+        face: &Face,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (id, label) = match sound(face)? {
+            TabSound::Playing => ("mute", "Mute tab"),
+            TabSound::Muted => ("unmute", "Unmute tab"),
+        };
+        let speaker = button(id, sound(face)?.icon(), SPEAKER_ICON, SPEAKER, label, "");
+        Some(speaker.on_click(cx.listener(move |_, _, _, cx| {
+            let wish = PageWish::ToggleMuted;
+            cx.emit(PageAsked { page, wish });
+        })))
+    }
+
     /// Fills `bar`, which is where the bar goes, `width` wide.
     pub(super) fn bar(
         &self,
         bar: Div,
         width: f32,
         tile: &Tile,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = tile.id;
-        let lane = self.scene.lanes.lane_of(id);
-        let column = lane.and_then(|lane| lane.columns.get(lane.find(id)?.col));
-        let filled = column.is_some_and(|column| column.width == Width::Fill);
-        // Alone in its lane it has the window already.
-        let fills = lane.is_some_and(|lane| lane.columns.len() > 1);
-        let (icon, label) = if filled {
-            ("titlebar/layout-columns.svg", "Share the window")
-        } else {
-            ("titlebar/maximize.svg", "Fill the window")
-        };
         let content = tile.content().id;
+        let current = self.is_current(tile);
         let page = self.face(content).and_then(|face| face.page.as_ref());
+        let has_view = tile
+            .tabs
+            .iter()
+            .any(|tab| tab.content.kind == ContentKind::View);
         let alone = tile.tabs.len() == 1;
         let start = if alone { 14.0 } else { 8.0 };
-        let buttons = if fills { 2.0 * BUTTON + GAP } else { BUTTON };
+        let add_tab_room = if has_view { BUTTON + GAP } else { 0.0 };
+        let menu_open = self.open_menu_trigger.as_deref() == Some(menu_trigger(id).as_str());
         let room = width - 2.0 - start - END;
+        // In a narrow bar a page's address gets shorter first, then the header's controls go, then
+        // the default browser's button, then its title, and Annotate, which has its shortcut too,
+        // goes last.
+        let heard = page.is_some_and(|page| page.sound.is_some());
+        let marks = ICON + if heard { ICON_GAP + SPEAKER } else { 0.0 };
+        // The three dots and the close button.
+        let ends = 2.0 * BUTTON + GAP;
+        let free = room - ends - GAP - add_tab_room;
+        let name = match (page, alone) {
+            (Some(_), true) => page_controls_least(true) + GAP + room * LEAST,
+            (Some(_), false) => page_controls_least(true) + GAP + NAME_LEAST,
+            (None, _) => NAME_LEAST,
+        };
+        let spare = free - name;
+        let outside = page.is_some_and(|page| page.web) && spare >= OUTSIDE;
+        let outside_room = if outside { OUTSIDE } else { 0.0 };
+        let (slots, named) =
+            self.bar_slots_in(tile, width, spare - outside_room, free - marks, window, cx);
+        let more_owner = {
+            // Its menu has what is not in it.
+            let mut bars = self.bars.borrow_mut();
+            let drawn = bars.entry(id).or_default();
+            drawn.outside = outside;
+            drawn.slots = slots.iter().map(|(slot, ..)| *slot).collect();
+            drawn.more.clone()
+        };
+        let details_too = !slots
+            .iter()
+            .any(|(slot, ..)| *slot == HeaderSlot::SessionDetails);
+        let cards = current.then(|| self.cards_hang_from_dots(details_too, cx));
+        let buttons = ends + bar_buttons::width(&slots, named, window);
+        let slots = self.render_bar_slots(tile, &slots, named, window, cx);
+        let controls = page_controls_least(true) + outside_room;
+        let beside = room - add_tab_room - buttons - 2.0 * GAP - controls;
+        let annotate = beside >= if alone { marks } else { NAME_LEAST };
+        let what_least = beside.min(room * LEAST).max(marks);
+        let add_tab_btn = has_view.then(|| {
+            button("add-tab", "titlebar/plus.svg", 13.5, BUTTON, "Add tab", "").on_click(
+                cx.listener(move |_, _, _, cx| {
+                    cx.emit(AddTabAsked(id));
+                }),
+            )
+        });
         let what = div()
             .min_w_0()
             .h_full()
             // A page's address is in the middle of the bar, or beside the tabs.
             .map(|what| match page {
                 Some(_) if !alone => what,
-                Some(_) => what.flex_1().min_w(relative(LEAST)),
+                Some(_) => what.flex_1().min_w(px(what_least)),
                 None => what.flex_1(),
             })
             .flex()
@@ -185,23 +285,34 @@ impl IslandsStage {
                     let Some(face) = self.face(content) else {
                         return what;
                     };
+                    // A chat without an agent yet has none.
+                    let icon = face_icon(face, ICON).unwrap_or_else(|| {
+                        let path = "titlebar/message-circle.svg";
+                        titlebar_svg_icon(path, ICON, titlebar_icon_color()).into_any_element()
+                    });
                     let shows = page.is_none_or(|page| {
                         // It has the space left of a page's buttons and address, which are in the
                         // middle, and a fifth of the bar at least.
-                        let controls = self.page_controls_width(content, page, window);
+                        let controls = self.page_controls_width(content, page, annotate, window)
+                            + outside_room;
                         let side = (room - controls) / 2.0 - GAP;
-                        let title = side.max(room * LEAST) - ICON - 9.0;
+                        let side = side.min(room - controls - buttons - 2.0 * GAP);
+                        let title = side.max(what_least) - ICON - ICON_GAP;
                         readable(text_width(&face.title, TEXT, window), title)
                     });
-                    what.gap(px(9.0))
-                        .children(face_icon(face, ICON))
+                    what.gap(px(ICON_GAP))
+                        .child(icon)
                         .when(shows, |what| what.child(title(face, TEXT)))
                         .children(face.dot.map(dot))
+                        .children(self.speaker(content, face, cx))
+                        .children(add_tab_btn)
                 } else {
-                    let page = page.map_or(0.0, |_| PAGE_CONTROLS_LEAST + GAP);
-                    let room = room - buttons - GAP - page;
+                    let page =
+                        page.map_or(0.0, |_| page_controls_least(annotate) + outside_room + GAP);
+                    let room = (room - buttons - GAP - page - add_tab_room).max(0.0);
                     what.gap(px(BETWEEN))
                         .children(self.tabs(tile, room, window, cx))
+                        .children(add_tab_btn)
                 }
             });
         bar.id("bar")
@@ -227,7 +338,7 @@ impl IslandsStage {
             )
             .child(what)
             .children(page.map(|page| {
-                let controls = self.page_controls(id, content, page, cx);
+                let controls = self.page_controls(id, content, page, annotate, outside, cx);
                 let middle = div().min_w_0().flex().justify_center().child(controls);
                 middle.when(!alone, |middle| middle.flex_1())
             }))
@@ -243,35 +354,55 @@ impl IslandsStage {
                     .flex()
                     .items_center()
                     .gap(px(GAP))
-                    .opacity(0.0)
-                    .group_hover(BAR_GROUP, |buttons| buttons.opacity(1.0))
-                    .when(fills, |buttons| {
-                        let fill = button("fill", icon, 15.0, BUTTON, label, "cmd+alt+enter");
-                        buttons.child(fill.on_click(cx.listener(move |stage, _, _, cx| {
-                            stage.act(Action::FocusTile(id), cx);
-                            stage.act(Action::ToggleFill, cx);
-                        })))
+                    .when(!menu_open && !current, |buttons| {
+                        buttons
+                            .opacity(0.0)
+                            .group_hover(BAR_GROUP, |buttons| buttons.opacity(1.0))
                     })
-                    .child(
-                        button("close", "titlebar/x.svg", 15.0, BUTTON, "Close", "cmd+w").on_click(
+                    .children(slots)
+                    .child({
+                        let anchor = more_owner.clone();
+                        button("more", TITLEBAR_ICON_DOTS, 15.0, BUTTON, "More", "")
+                            .when(menu_open, |more| more.bg(titlebar_button_hover_color()))
+                            .on_click(cx.listener(move |stage, event: &ClickEvent, window, cx| {
+                                stage.show_button_menu(id, anchor.get(), event, window, cx);
+                            }))
+                            .on_prepaint(move |bounds, _, _| {
+                                more_owner.set(Some(bounds));
+                                if let Some(cards) = &cards {
+                                    cards(bounds);
+                                }
+                            })
+                    })
+                    .child({
+                        // What the keys do too: of several tabs the one in front.
+                        let (label, front) =
+                            (if alone { "Close" } else { "Close tab" }, tile.active);
+                        // The keys close in the pane the user is in.
+                        let keys = if current { "cmd+w" } else { "" };
+                        button("close", "titlebar/x.svg", 15.0, BUTTON, label, keys).on_click(
                             cx.listener(move |_, _, _, cx| {
-                                cx.emit(CloseAsked(Action::CloseTile(id)));
+                                cx.emit(CloseAsked(Action::CloseTab(id, front)));
                             }),
-                        ),
-                    ),
+                        )
+                    }),
             )
     }
 
     /// What the bar would show now.
-    pub(super) fn bar_look(&self, tile: &Tile) -> BarLook {
+    pub(super) fn bar_look(&self, tile: &Tile, cx: &App) -> BarLook {
         let faces = tile.tabs.iter().map(|tab| self.face(tab.content.id));
         let face = self.face(tile.content().id);
         BarLook {
             page: face.and_then(|face| face.page.clone()),
             tabs: faces
-                .map(|face| face.map(|face| (face.title.clone(), icon(face), face.dot)))
+                .map(|face| {
+                    face.map(|face| (face.title.clone(), icon(face), face.dot, sound(face)))
+                })
                 .collect(),
             active: tile.active,
+            current: self.is_current(tile),
+            slots: self.bar_slots(tile, cx),
             ink: titlebar_text_color(),
         }
     }
@@ -308,6 +439,7 @@ impl IslandsStage {
             fits
         };
         let own = face.dot.filter(|_| fits(DOT));
+        let heard = sound(face).filter(|_| fits(SPEAKER_ICON));
         behind.retain(|_| fits(DOT));
         let more = tile.tabs.len() - 1;
         let more = (more > 0).then(|| SharedString::from(format!("+{more}")));
@@ -317,6 +449,11 @@ impl IslandsStage {
         bar.children(face_icon(face, SMALL_ICON))
             .when(shows, |bar| bar.child(title(face, SMALL_TEXT)))
             .children(own.map(dot))
+            .children(
+                heard.map(|sound| {
+                    titlebar_svg_icon(sound.icon(), SPEAKER_ICON, titlebar_icon_color())
+                }),
+            )
             .children(more.map(|more| {
                 div()
                     .flex_none()

@@ -9,7 +9,6 @@ use crate::unified_sidebar::UnifiedStatus;
 
 use super::document::FlowSpaceRef;
 use super::edits::{FlowChatMove, FlowEdit, FlowNames};
-use super::project_groups::{FlowGroups, FlowProjectGroup};
 
 /// A project of one computer, in the order Ghostex Classic lists it (this computer's first).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,8 +21,10 @@ pub struct FlowProjectInput {
     pub label: String,
     /// The Space its computer files it in.
     pub space: Option<FlowSpaceRef>,
-    /// The Group its computer has it in, which is one lane (`project_groups.rs`).
-    pub group: Option<FlowProjectGroup>,
+    /// What the Group its computer has it in is called among the lanes (`project_groups.rs`).
+    pub group: Option<String>,
+    /// The sidebar does not list it: the user hid it, or it has no chats.
+    pub hidden: bool,
 }
 
 /// A chat Ghostex Classic lists.
@@ -89,11 +90,11 @@ pub struct FlowList {
     /// when there are any.
     pub spaces: Vec<FlowSpace>,
     /// Chats without a lane that run or wait for the user, the pinned ones and then the last one
-    /// back first. One nothing was sent in yet waits for its first message, so a new chat is here
-    /// and not in the fold below.
+    /// back first, and all the others. One nothing was sent in yet waits for its first message, so
+    /// a new chat is among the first.
     ///
-    /// CDXC:Islands 2026-12-23 DECISION:
-    /// User (Q15): "split ungrouped into 2, recent and more chats", where Recent holds the ones their pick A showed (running or waiting for you) and More chats all the others.
+    /// CDXC:Islands 2026-12-24 DECISION:
+    /// User ticked "Home hides your chats": the sidebar lists them all together, under the headings Ghostex Classic has. This supersedes their Q15 of 2026-12-23, "split ungrouped into 2, recent and more chats"; `ghostex lanes` still prints the two apart.
     pub recent: Vec<FlowChat>,
     pub more: Vec<FlowChat>,
     /// Each computer's Ghostex AI, listed over the other chats without a lane.
@@ -102,8 +103,6 @@ pub struct FlowList {
     pub flow: Option<FlowChat>,
     /// The ones before it, the last one used first.
     pub flow_earlier: Vec<FlowChat>,
-    /// Which lanes are Groups of today's projects, for [`super::FlowDocument::resolve_in`].
-    pub groups: FlowGroups,
     pub deadline_ms: Option<u64>,
 }
 
@@ -119,10 +118,8 @@ pub struct FlowLane {
     pub name: String,
     /// Someone named it; otherwise it has its project's name.
     pub named: bool,
-    /// Made from nothing rather than out of a project or a Group.
+    /// Made from nothing rather than out of a project.
     pub made: bool,
-    /// It is a Group of Ghostex Classic, whose name it has while nobody named it.
-    pub group: bool,
     /// It is one chat's own (`own_lanes.rs`): that chat is its coordinator.
     pub own: bool,
     pub projects: Vec<FlowLaneProject>,
@@ -136,8 +133,8 @@ pub struct FlowLane {
     pub last_used_ms: i64,
     /// Someone gave it its place among the lanes of its Space.
     pub placed: bool,
-    /// The user hid it. It stays in the list with its chats, and only what shows the list leaves
-    /// it out ([`super::FlowScope`]).
+    /// The user hid it, or none of its projects is listed. It stays in the list with its chats, and
+    /// only what shows the list leaves it out ([`super::FlowScope`]).
     pub hidden: bool,
 }
 

@@ -375,12 +375,16 @@ pub(crate) fn forward_answer(
         None
     };
     let message = format!("{}: {answer}", ask.tag);
+    // CDXC:Coordinators 2026-12-24 WHY: a closed session's queued rows wait until someone opens it
+    // (scheduler.rs `not_running_head`), so the answer to a worker that closed would never arrive.
+    // Held as a startup send, it wakes the session.
+    let wakes = crate::presentation::effective_lifecycle_state(&session) != "running";
     crate::session_chat_queue::enqueue_session_chat_prompt(
         db,
         &ask.thread.0,
         &ask.thread.1,
         &message,
-        false,
+        wakes,
     )
     .ok()?;
     let reopened = reopen_plan.is_some_and(|plan| {
@@ -403,4 +407,86 @@ pub(crate) fn forward_answer(
         ),
     );
     Some((ask.thread.clone(), reopened))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answering_a_closed_worker_opens_and_wakes_it() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::storage::run_gxserver_migrations(&mut db).unwrap();
+        let repository = DomainRepository::new(&db, "S1t");
+        let project = repository
+            .create_project(
+                json!({ "name": "Shop", "path": std::env::temp_dir() })
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap()["projectId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let session = || {
+            repository
+                .create_session(
+                    json!({ "agentId": "claude", "kind": "agent", "projectId": project, "title": "Coat photos" })
+                        .as_object()
+                        .unwrap(),
+                    false,
+                )
+                .unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let (coordinator, worker) = (session(), session());
+        db.execute(
+            "INSERT INTO coordinators (projectId, sessionId, createdAt, updatedAt) VALUES (?1, ?2, 'x', 'x')",
+            [&project, &coordinator],
+        )
+        .unwrap();
+        crate::coordinators::link_thread(&db, &project, &worker, &project, &coordinator, "task")
+            .unwrap();
+        crate::coordinators::set_thread_resolved(&db, &project, &worker, true).unwrap();
+        let coordinator = (project.clone(), coordinator);
+        let thread = crate::coordinators::read_thread(&db, &project, &worker)
+            .unwrap()
+            .unwrap();
+        let new = NewItem {
+            title: "Are the three coat photos sharp enough?".to_string(),
+            detail: "The blue one was taken in low light.".to_string(),
+            answers: vec!["Yes, keep them".to_string(), "Take new ones".to_string()],
+            ..NewItem::default()
+        };
+        let added = add_for_thread(&db, &repository, &thread, new.checked().unwrap()).unwrap();
+        let tag = added["tag"].as_str().unwrap().to_string();
+        db.execute(
+            "UPDATE sessions SET lifecycleState = 'stopped' WHERE sessionId = ?1",
+            [&worker],
+        )
+        .unwrap();
+
+        let item = list_work_items(&db, &coordinator)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.asks.iter().any(|ask| ask.tag == tag && ask.is_open()))
+            .expect("the question is open on a line of work");
+        let params = json!({
+            "op": "answer", "projectId": coordinator.0, "sessionId": coordinator.1,
+            "item": item.reference(), "ask": tag, "answer": "Yes, keep them",
+        });
+        let params = params.as_object().unwrap();
+        let ask = thread_ask_of(&db, "/api/coordinatorWork", params).expect("the worker's own");
+        let forwarded = forward_answer(&db, &repository, &ask, params);
+
+        assert_eq!(forwarded, Some(((project.clone(), worker.clone()), true)));
+        let queue = crate::session_chat_queue::read_session_chat_queue_snapshot_with(
+            &db, &project, &worker,
+        );
+        let head = queue.deliverable_head().expect("the answer waits for it");
+        assert_eq!(head.text, format!("{tag}: Yes, keep them"));
+        assert!(head.startup_send, "it wakes a closed session");
+    }
 }

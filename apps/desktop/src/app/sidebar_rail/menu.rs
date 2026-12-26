@@ -265,9 +265,8 @@ impl GhostexGpuiApp {
             });
             // The extension's own icon stands in for the glyph, as an agent's logo does.
             if let Some(image) = &view.image {
-                use base64::Engine as _;
-                let encoded = base64::engine::general_purpose::STANDARD.encode(image.bytes());
-                row["imageDataUrl"] = json!(format!("data:image/svg+xml;base64,{encoded}"));
+                row["imageDataUrl"] =
+                    json!(crate::app::native_sidebar::images::svg_data_url(image));
                 if let Some(row) = row.as_object_mut() {
                     row.remove("icon");
                 }
@@ -497,6 +496,15 @@ impl GhostexGpuiApp {
                 .fold(layout.clone(), |next, key| next.without(key));
             if next != layout {
                 self.save_sidebar_rail_layout(&next, cx);
+            }
+            self.dismiss_native_sidebar_menu(cx);
+            return true;
+        }
+        // The menu of Toggle sidebar (closed.rs).
+        #[cfg(not(ghostex_web))]
+        if op == Some("whenClosed") {
+            if let Some(choice) = command.get("choice").and_then(Value::as_str) {
+                self.set_sidebar_when_closed(choice, cx);
             }
             self.dismiss_native_sidebar_menu(cx);
             return true;

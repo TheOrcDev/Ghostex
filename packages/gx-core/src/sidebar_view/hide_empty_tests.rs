@@ -71,6 +71,7 @@ pub(super) fn build(
             action_target: None,
             folded_worktrees: Vec::new(),
             lane: None,
+            all: Default::default(),
         }),
         store_rows: rows,
         tag_filtered_out,
@@ -122,6 +123,7 @@ fn view_of(
         any_machine_draws_a_project: &any,
         now_ms: 1,
     })
+    .0
 }
 
 fn drawn(view: &SidebarView) -> Vec<&str> {

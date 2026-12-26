@@ -207,10 +207,33 @@ fn changes(path: &str, a: &Value, b: &Value, out: &mut Vec<(String, String, Stri
     }
 }
 
+/// What tells one rule of a list from the others: a standing rule's id, or the task a thread rule
+/// is about, which no two share. `None` for any other list item.
+fn rule_key(item: &Value) -> Option<String> {
+    let id = item["id"].as_str().map(str::trim).unwrap_or_default();
+    if !id.is_empty() {
+        return Some(format!("id {id}"));
+    }
+    item.get("model")?;
+    let case = item["when"].as_str()?.trim().to_lowercase();
+    (!case.is_empty()).then(|| format!("when {case}"))
+}
+
+fn same_rule<'a>(list: &'a [Value], item: &Value) -> Option<&'a Value> {
+    let key = rule_key(item)?;
+    list.iter()
+        .find(|other| rule_key(other).as_ref() == Some(&key))
+}
+
+/// Picked together: a model belongs to its agent and an effort to its model.
+const ONE_PICK: [&str; 3] = ["agent", "model", "effort"];
+
 /// `draft` with what changed from `old` to `new` taken over wherever the user had not edited it.
 fn rebase(old: &Value, draft: &Value, new: &Value) -> Value {
     if let (Some(edited), Some(latest)) = (draft.as_object(), new.as_object()) {
         let keys: std::collections::BTreeSet<_> = edited.keys().chain(latest.keys()).collect();
+        let picked = ONE_PICK.iter().all(|k| edited.contains_key(*k))
+            && ONE_PICK.iter().any(|k| draft[*k] != old[*k]);
         return keys
             .into_iter()
             .filter(|k| match (edited.get(*k), old.get(k)) {
@@ -218,11 +241,73 @@ fn rebase(old: &Value, draft: &Value, new: &Value) -> Value {
                 (None, Some(_)) => false,
                 (mine, was) => mine != was || latest.contains_key(*k),
             })
-            .map(|k| (k.clone(), rebase(&old[k], &draft[k], &new[k])))
+            .map(|k| {
+                let merged = if picked && ONE_PICK.contains(&k.as_str()) {
+                    draft[k].clone()
+                } else {
+                    rebase(&old[k], &draft[k], &new[k])
+                };
+                (k.clone(), merged)
+            })
             .collect::<serde_json::Map<_, _>>()
             .into();
     }
-    if draft == old { new } else { draft }.clone()
+    if draft == old {
+        return new.clone();
+    }
+    // A list both changed: the user's, without what was taken out meanwhile and with what was added.
+    if let (Some(was), Some(mine), Some(latest)) =
+        (old.as_array(), draft.as_array(), new.as_array())
+    {
+        let kept = mine
+            .iter()
+            .filter(|item| {
+                latest.contains(item) || !was.contains(item) || same_rule(latest, item).is_some()
+            })
+            .map(
+                |item| match (same_rule(was, item), same_rule(latest, item)) {
+                    (Some(was), Some(latest)) => rebase(was, item, latest),
+                    _ => item.clone(),
+                },
+            );
+        // A rule the user removed or renamed stays that way.
+        let added = latest
+            .iter()
+            .filter(|item| {
+                !was.contains(item)
+                    && !mine.contains(item)
+                    && same_rule(was, item).is_none()
+                    && same_rule(mine, item).is_none()
+            })
+            .cloned();
+        return kept.chain(added).collect();
+    }
+    draft.clone()
+}
+
+/// Where the rule open at `edit` is once `before` became `now`; empty when it is gone.
+fn moved_edit(edit: &str, before: &Value, now: &Value) -> String {
+    let still = || {
+        now.pointer(edit)
+            .map_or(String::new(), |_| edit.to_string())
+    };
+    if !edit.starts_with("/config/rules/") {
+        return still();
+    }
+    let (Some(rule), Some(rules)) = (before.pointer(edit), now["config"]["rules"].as_array())
+    else {
+        return String::new();
+    };
+    let key = rule_key(rule);
+    rules
+        .iter()
+        .position(|other| other == rule)
+        .or_else(|| {
+            rules
+                .iter()
+                .position(|other| key.is_some() && rule_key(other) == key)
+        })
+        .map_or(String::new(), |index| format!("/config/rules/{index}"))
 }
 
 /// "24 Dec, 14:05" on this computer's clock.
@@ -267,10 +352,19 @@ fn change_detail(change: &Value) -> String {
 
 /// How often an open panel asks whether something changed.
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// Delay before showing a loading spinner on a cold open with no cached snapshot so fast loads
+/// never flash.
+const CONTROL_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+pub(crate) struct ControlPanelCacheHooks {
+    pub(crate) read_details_gen: Rc<dyn Fn(&App) -> u64>,
+    pub(crate) on_cache: Rc<dyn Fn(Value, bool, Option<u64>, &mut App)>,
+}
 
 pub(crate) struct ControlPanel {
     p: SettingsPalette,
     host: Host,
+    cache_hooks: Option<ControlPanelCacheHooks>,
     remote: Option<GpuiRemoteGxserverRequestTarget>,
     ids: Value,
     initial: Option<Value>,
@@ -286,6 +380,9 @@ pub(crate) struct ControlPanel {
     edit: String,
     screen: &'static str,
     busy: bool,
+    pending_refresh: bool,
+    loading_visible: bool,
+    loading_timer_gen: u64,
     error: String,
     proposal: bool,
     aux: Value,
@@ -300,14 +397,27 @@ impl ControlPanel {
         remote: Option<GpuiRemoteGxserverRequestTarget>,
         ids: Value,
         initial: Option<Value>,
+        cached: Option<Value>,
+        cache_hooks: Option<ControlPanelCacheHooks>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let has_cache = cached.as_ref().is_some_and(Value::is_object);
+        let mut data = cached.filter(Value::is_object).unwrap_or(Value::Null);
+        if has_cache && let Some(d) = &initial {
+            data["draft"] = d.clone();
+        }
+        let draft = if has_cache {
+            data["draft"].clone()
+        } else {
+            Value::Null
+        };
         let mut this = Self {
             p: SettingsPalette::resolve(&p),
             host,
+            cache_hooks,
             remote,
             ids,
             initial,
@@ -317,12 +427,15 @@ impl ControlPanel {
             scroll: ScrollHandle::new(),
             last_page: [0, 3, 6],
             stacked: false,
-            data: Value::Null,
-            draft: Value::Null,
+            data,
+            draft,
             tab: 0,
             edit: String::new(),
             screen: "",
             busy: false,
+            pending_refresh: false,
+            loading_visible: false,
+            loading_timer_gen: 0,
             error: String::new(),
             proposal: false,
             aux: json!({"name":"","section":"","test":"fallback","preview":"Coordinator"}),
@@ -330,9 +443,34 @@ impl ControlPanel {
             subscriptions: vec![],
             fields: fields::FieldStates::default(),
         };
-        this.request("read", cx);
+        if has_cache {
+            // Cached data renders immediately on frame 0; refresh quietly in the background while
+            // preserving any edits the user makes before the answer arrives.
+            this.refresh(cx);
+        } else {
+            this.schedule_loading_indicator(cx);
+            this.request("read", cx);
+        }
         this.watch(cx);
         this
+    }
+    fn schedule_loading_indicator(&mut self, cx: &mut Context<Self>) {
+        self.loading_timer_gen = self.loading_timer_gen.wrapping_add(1);
+        let timer_gen = self.loading_timer_gen;
+        self.loading_visible = false;
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(CONTROL_LOADING_DELAY).await;
+            let _ = view.update(cx, |this, cx| {
+                if this.loading_timer_gen == timer_gen
+                    && !this.data.is_object()
+                    && this.error.is_empty()
+                {
+                    this.loading_visible = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     /// Shows what the coordinator (or another device) changes while the panel is open. The user's
     /// unsaved edits stay (`rebase`).
@@ -371,21 +509,66 @@ impl ControlPanel {
         })
         .detach();
     }
+    /// CDXC:Coordinators 2026-12-26 WHY:
+    /// Call it only inside a spawned task, never while asking. It reads `GhostexGpuiApp`, and the panel's first read starts in `new`, while the app is being updated to open the window: reading it there panics and ends Ghostex.
+    fn read_details_gen(&self) -> Option<Rc<dyn Fn(&App) -> u64>> {
+        self.cache_hooks
+            .as_ref()
+            .map(|hooks| hooks.read_details_gen.clone())
+    }
+    fn missing_revision(&self) -> bool {
+        !self.fresh()
+            && self.data["revision"]
+                .as_str()
+                .is_none_or(|rev| rev.trim().is_empty())
+    }
     /// Reads the panel again and keeps the user's unsaved edits.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.missing_revision() {
+            self.error.clear();
+        }
         let remote = self.remote.clone();
         let mut ask = self.ids.clone();
         ask["op"] = json!("read");
         let seen = self.data["stamp"].clone();
+        let read_details_gen = self.read_details_gen();
         cx.spawn(async move |view, cx| {
-            let Ok(latest) = gx_rpc(remote, "/api/coordinatorControlPanel", ask).await else {
-                return;
-            };
+            let started_details_gen = read_details_gen.map(|read| cx.update(|cx| read(cx)));
+            let answer = gx_rpc(remote, "/api/coordinatorControlPanel", ask).await;
             let _ = view.update(cx, |this, cx| {
-                // Something the user started meanwhile brings its own answer.
-                if !this.busy && this.data["stamp"] == seen {
-                    this.take_latest(latest);
-                    cx.notify();
+                // If another user request (e.g. Preview) is in flight, defer a fresh read until
+                // it finishes so a cleared revision/stamp is never left stranded.
+                if this.busy {
+                    this.pending_refresh = true;
+                    return;
+                }
+                if this.data["stamp"] != seen {
+                    return;
+                }
+                match answer {
+                    Ok(latest) => {
+                        this.pending_refresh = false;
+                        this.error.clear();
+                        if let Some(hooks) = &this.cache_hooks {
+                            (hooks.on_cache)(latest.clone(), false, started_details_gen, cx);
+                        }
+                        let mut latest = latest;
+                        if this.fresh()
+                            && let Some(d) = &this.initial
+                        {
+                            latest["draft"] = d.clone();
+                        }
+                        this.take_latest(latest);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        // When cached data lacks a revision to save against, expose the refresh
+                        // failure so the user gets a draft-preserving Try again control.
+                        if this.missing_revision() {
+                            this.error = e.message;
+                            cx.notify();
+                        }
+                    }
                 }
             });
         })
@@ -397,16 +580,15 @@ impl ControlPanel {
         if self.proposal && !same_proposal {
             // The proposal under review was applied, dismissed or no longer needed.
             self.proposal = false;
-            self.draft = latest["draft"].clone();
+            // What the user edited on top of it stays.
+            self.draft = rebase(&self.data["pending"]["draft"], &before, &latest["draft"]);
             self.go("");
         } else if self.proposal && before == self.data["pending"]["draft"] {
             self.draft = latest["pending"]["draft"].clone();
         } else {
             self.draft = rebase(&self.data["draft"], &before, &latest["draft"]);
         }
-        if !self.edit.is_empty() && self.draft.pointer(&self.edit).is_none() {
-            self.edit.clear();
-        }
+        self.edit = moved_edit(&self.edit, &before, &self.draft);
         // A text box keeps its own copy: drop the ones whose text just changed.
         let draft = &self.draft;
         self.inputs
@@ -426,6 +608,9 @@ impl ControlPanel {
         if self.busy {
             return;
         }
+        if op == "save" && self.missing_revision() {
+            return;
+        }
         self.busy = true;
         self.error.clear();
         let mut q = self.ids.clone();
@@ -435,11 +620,20 @@ impl ControlPanel {
         q["draft"] = self.draft.clone();
         q["name"] = self.aux["name"].clone();
         q["number"] = self.aux["undo"].clone();
+        if op == "read" && !self.data.is_object() {
+            self.schedule_loading_indicator(cx);
+        }
         let remote = self.remote.clone();
+        let read_details_gen = self.read_details_gen();
         cx.spawn(async move |view, cx| {
+            let started_details_gen = read_details_gen.map(|read| cx.update(|cx| read(cx)));
             let res = gx_rpc(remote, "/api/coordinatorControlPanel", q).await;
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
+                this.loading_visible = false;
+                this.loading_timer_gen = this.loading_timer_gen.wrapping_add(1);
+                let mut closing = false;
+                let mut refresh_now = false;
                 match res {
                     Err(e) => {
                         this.error = e.message;
@@ -447,6 +641,10 @@ impl ControlPanel {
                     }
                     Ok(v) => match op {
                         "read" => {
+                            this.pending_refresh = false;
+                            if let Some(hooks) = &this.cache_hooks {
+                                (hooks.on_cache)(v.clone(), false, started_details_gen, cx);
+                            }
                             this.data = v;
                             if let Some(d) = &this.initial {
                                 this.data["draft"] = d.clone()
@@ -459,6 +657,17 @@ impl ControlPanel {
                         }
                         "dismiss" => {
                             this.data["pending"] = json!({});
+                            let has_stamp = v["stamp"].is_string();
+                            if has_stamp {
+                                this.data["stamp"] = v["stamp"].clone();
+                            } else {
+                                // Older server omitted `stamp`: keep existing stamp so `watch`
+                                // keeps polling, and trigger an immediate refresh.
+                                refresh_now = true;
+                            }
+                            if let Some(hooks) = &this.cache_hooks {
+                                (hooks.on_cache)(this.data.clone(), false, started_details_gen, cx);
+                            }
                             if this.proposal {
                                 this.draft = this.data["draft"].clone();
                                 this.proposal = false;
@@ -468,6 +677,9 @@ impl ControlPanel {
                         }
                         "saveProfile" => {
                             this.data["profiles"] = v["profiles"].clone();
+                            if let Some(hooks) = &this.cache_hooks {
+                                (hooks.on_cache)(this.data.clone(), false, started_details_gen, cx);
+                            }
                             this.draft["config"]["profile"] = json!(text(&this.aux["name"]).trim());
                             this.screen = "";
                             this.reset()
@@ -476,10 +688,42 @@ impl ControlPanel {
                             this.aux["guide"] = v["guide"].clone();
                             this.aux["worker"] = v["worker"].clone()
                         }
-                        "undo" => this.refresh(cx),
-                        "validate" => (this.host)(PanelAction::Launch(v["draft"].clone()), cx),
-                        _ => (this.host)(PanelAction::Close, cx),
+                        "undo" => refresh_now = true,
+                        "validate" => {
+                            closing = true;
+                            (this.host)(PanelAction::Launch(v["draft"].clone()), cx)
+                        }
+                        _ => {
+                            closing = true;
+                            if op == "save" && this.data.is_object() {
+                                this.data["pending"] = json!({});
+                                // Only cache the saved snapshot when the server returns the
+                                // canonical persisted draft + revision (including server-assigned
+                                // standing rule IDs). Against an older server that omits `draft`,
+                                // drop the cached entry so the next open loads canonical state
+                                // instead of risking editing an un-ID'd standing rule.
+                                if v["draft"].is_object() && v["revision"].is_string() {
+                                    this.data["draft"] = v["draft"].clone();
+                                    this.data["revision"] = v["revision"].clone();
+                                    this.data["stamp"] = if v["stamp"].is_string() {
+                                        v["stamp"].clone()
+                                    } else {
+                                        Value::Null
+                                    };
+                                    if let Some(hooks) = &this.cache_hooks {
+                                        (hooks.on_cache)(this.data.clone(), true, None, cx);
+                                    }
+                                } else if let Some(hooks) = &this.cache_hooks {
+                                    (hooks.on_cache)(Value::Null, true, None, cx);
+                                }
+                            }
+                            (this.host)(PanelAction::Close, cx)
+                        }
                     },
+                }
+                if !closing && (refresh_now || this.pending_refresh) {
+                    this.pending_refresh = false;
+                    this.refresh(cx);
                 }
                 cx.notify();
             });
@@ -538,6 +782,17 @@ impl ControlPanel {
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.btn_disabled(id, label, primary, self.busy, f, cx)
+    }
+    fn btn_disabled(
+        &self,
+        id: &'static str,
+        label: &str,
+        primary: bool,
+        disabled: bool,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // Intrinsic width even when this action sits in a stretched vertical stack.
         h_flex()
             .flex_shrink_0()
@@ -551,7 +806,7 @@ impl ControlPanel {
                 } else {
                     ButtonVariant::Outline
                 },
-                self.busy,
+                disabled,
                 None,
                 move |this, _, cx| {
                     f(this, cx);
@@ -1460,7 +1715,11 @@ impl ModalCornerClose for ControlPanel {
 }
 
 const GROUPS: [(&str, &str, std::ops::Range<usize>); 3] = [
-    ("Coordinator", "titlebar/coordinator-crown.svg", 0..3),
+    (
+        "Coordinator",
+        ghostex_gx_core::protocol::coordinator_icon::COORDINATOR_ICON_PATH,
+        0..3,
+    ),
     ("Instructions", "modals/settings/book.svg", 3..6),
     ("Advanced", "modals/settings/settings.svg", 6..8),
 ];
@@ -1530,6 +1789,7 @@ impl ControlPanel {
     fn navigation(&self, cx: &Context<Self>) -> AnyElement {
         let mut groups = Vec::new();
         let mut pages = Vec::new();
+        let mut open = None;
         for (i, (title, icon, range)) in GROUPS.into_iter().enumerate() {
             let selected = range.contains(&self.tab);
             groups.push(rail::rail_group(
@@ -1546,7 +1806,7 @@ impl ControlPanel {
                 }),
             ));
             if selected {
-                pages.push(rail::rail_heading(&self.p, title));
+                open = Some(ghostex_i18n::tr(title).into());
                 for index in range {
                     pages.push(
                         rail::rail_page(
@@ -1563,7 +1823,7 @@ impl ControlPanel {
                 }
             }
         }
-        rail::rail_columns(&self.p, groups, pages, true, &self.groups, &self.pages)
+        rail::rail_columns(&self.p, groups, pages, open, &self.groups, &self.pages)
     }
 }
 
@@ -1713,9 +1973,10 @@ impl Render for ControlPanel {
 
             content = content.child(self.editor(w, cx));
             if self.screen == "review" {
+                let waiting_for_revision = self.missing_revision();
                 footer = footer
                     .child(self.btn("back-review", "Back", false, |t, _| t.go(""), cx))
-                    .child(self.btn(
+                    .child(self.btn_disabled(
                         "apply",
                         if self.fresh() {
                             "Use for launch"
@@ -1723,6 +1984,7 @@ impl Render for ControlPanel {
                             "Apply changes"
                         },
                         true,
+                        self.busy || waiting_for_revision,
                         |t, cx| t.request(if t.fresh() { "validate" } else { "save" }, cx),
                         cx,
                     ))
@@ -1759,9 +2021,33 @@ impl Render for ControlPanel {
                     cx,
                 ))
             }
+        } else {
+            if self.loading_visible && self.error.is_empty() {
+                content = content.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .py(px(8.0))
+                        .child(modal_spinner(p.muted))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(hsla(p.muted))
+                                .child("Loading Control panel…"),
+                        ),
+                );
+            }
+            footer = footer.child(self.btn(
+                "close",
+                "Close",
+                false,
+                |t, cx| (t.host)(PanelAction::Close, cx),
+                cx,
+            ));
         }
 
-        let status = if self.busy {
+        let status = if self.busy && (self.data.is_object() || self.loading_visible) {
             "Working…"
         } else if self.fresh() {
             "New coordinator"
@@ -1793,13 +2079,21 @@ impl Render for ControlPanel {
                                 self.error.clone(),
                             )),
                     )
-                    .child(self.btn(
-                        "reload",
-                        "Discard and reload",
-                        false,
-                        |t, cx| t.request("read", cx),
-                        cx,
-                    )),
+                    .child(if self.missing_revision() {
+                        self.btn("reload", "Try again", false, |t, cx| t.refresh(cx), cx)
+                    } else {
+                        self.btn(
+                            "reload",
+                            if self.data.is_object() {
+                                "Discard and reload"
+                            } else {
+                                "Try again"
+                            },
+                            false,
+                            |t, cx| t.request("read", cx),
+                            cx,
+                        )
+                    }),
             );
         }
         let messages = column().child(top);
@@ -1854,5 +2148,68 @@ impl Render for ControlPanel {
                 }
             }))
             .child(shell::settings_layout(nav, fixed.child(body).child(bottom)))
+    }
+}
+
+#[cfg(all(test, feature = "modal-demo-snapshot"))]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::cell::Cell;
+
+    /// Stands in for `GhostexGpuiApp`, which owns the counter the panel reads.
+    struct Owner {
+        details_gen: u64,
+    }
+
+    /// Opens the panel the way the app does, inside its own update, and returns what the panel's
+    /// first read saw. Without a snapshot it reads through `request`, with one through `refresh`.
+    fn open_from_inside_an_update(cached: Option<Value>, cx: &mut TestAppContext) -> Option<u64> {
+        cx.update(gpui_component::init);
+        let owner = cx.new(|_| Owner { details_gen: 7 });
+        let seen: Rc<Cell<Option<u64>>> = Rc::default();
+        let hooks = ControlPanelCacheHooks {
+            read_details_gen: {
+                let (owner, seen) = (owner.clone(), seen.clone());
+                Rc::new(move |cx| {
+                    let details_gen = owner.read(cx).details_gen;
+                    seen.set(Some(details_gen));
+                    details_gen
+                })
+            },
+            on_cache: Rc::new(|_, _, _, _| {}),
+        };
+        owner.update(cx, |_, cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    ControlPanel::new(
+                        ModalPalette::resolve(false, None),
+                        Rc::new(|_, _| {}),
+                        None,
+                        json!({ "projectId": "Ptest", "sessionId": "Gtest" }),
+                        None,
+                        cached,
+                        Some(hooks),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .expect("the panel's window");
+        });
+        // One step at a time: the read itself needs a gxserver, which a test does not have.
+        while seen.get().is_none() && cx.executor().tick() {}
+        seen.get()
+    }
+
+    #[gpui::test]
+    fn the_first_open_reads_the_app_only_after_its_update(cx: &mut TestAppContext) {
+        assert_eq!(open_from_inside_an_update(None, cx), Some(7));
+    }
+
+    #[gpui::test]
+    fn a_second_open_reads_the_app_only_after_its_update(cx: &mut TestAppContext) {
+        let snapshot = json!({ "draft": {}, "revision": "1", "stamp": "1" });
+        assert_eq!(open_from_inside_an_update(Some(snapshot), cx), Some(7));
     }
 }

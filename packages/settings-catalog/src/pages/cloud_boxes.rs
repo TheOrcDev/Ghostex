@@ -14,6 +14,7 @@ pub(crate) fn page() -> Page {
         title: "Cloud Boxes",
         sections: vec![
             cloud_providers(),
+            cloud_prices(),
             cloud_spending(),
             cloud_lifetime(),
             cloud_box_list(),
@@ -53,8 +54,18 @@ pub(crate) fn cloud_providers() -> Section {
         "Providers",
         vec![
             row("cloudBoxesInstabox", "Instabox", "Connect your Instabox.sh account in the browser, or paste an API key. Boxes run on your account and bill to it."),
+            row("cloudBoxesAgent37", "Agent 37", "Paste an API key from your Agent 37 dashboard. Agent 37 bills for running time and disk space."),
             row("cloudBoxesBoat", "Boat", "Connect your Boat.dev account: Ghostex asks for your email, opens Boat's page and shows a 6-digit code to type there. Or paste an API key."),
+            row("agentboxStatus", "AgentBox", "A free, open-source command that makes boxes in Docker on this computer or on your own server, with no account. Install it here, see its version and whether Docker is running, and run its check."),
         ],
+    )
+}
+
+pub(crate) fn cloud_prices() -> Section {
+    section(
+        "cloudPrices",
+        "Prices",
+        vec![row("cloudBoxesPrices", "Prices", "What a box costs an hour at Instabox, Boat and Agent 37 for every size, what each service's plan costs, and what a new account gets for free.")],
     )
 }
 
@@ -63,7 +74,8 @@ pub(crate) fn cloud_spending() -> Section {
         "cloudSpending",
         "Spending",
         vec![
-            row("cloudBoxesSpend", "This month", "What your Cloud Boxes cost this month, per provider and in total. Instabox counts everything on that account; Boat counts the boxes Ghostex made."),
+            row("cloudBoxesSpend", "This month", "What your Cloud Boxes cost this month, per provider and in total. Instabox and Agent 37 count the whole account. Boat counts only Ghostex boxes."),
+            row("cloudBoxesDailyLimit", "Daily limit", "What the boxes agents run commands on (ghostex cloud run) and the chat boxes agents start may cost together in a day, $20 unless you change it. The commands stop there, and an agent has to ask you before it starts another box. Only you can raise it."),
             row("cloudBoxesMonthlyCapUsd", "Monthly cap", "Ghostex warns at 80% of this many dollars a month and starts no new box at 100%. Running boxes keep running. 0 turns the cap off."),
         ],
     )
@@ -74,7 +86,7 @@ pub(crate) fn cloud_lifetime() -> Section {
         "cloudLifetime",
         "Stopping and deleting",
         vec![
-            row("cloudBoxesIdleStopMinutes", "Stop idle boxes after", "A box with no agent working and no terminal open pauses (Instabox) or stops (Boat) after this long. Sending a message wakes it.").num_options(CLOUD_BOXES_IDLE_STOP_MINUTE_OPTIONS),
+            row("cloudBoxesIdleStopMinutes", "Stop idle boxes after", "A box with no agent working and no terminal open pauses (Instabox or Agent 37) or stops (Boat) after this long. Sending a message wakes it.").num_options(CLOUD_BOXES_IDLE_STOP_MINUTE_OPTIONS),
             row("cloudBoxesDeleteStoppedAfterDays", "Delete archived boxes after", "When every session on a box is archived, the box stops and is deleted after this many days. A box with unpushed work is kept until you push or delete it.").num_options(CLOUD_BOXES_DELETE_AFTER_DAY_OPTIONS),
             row("cloudBoxesPhoneStartEnabled", "Start boxes from your phone", "Keep your provider key, agent logins, Default snapshots and picked secrets on your paired phones, so they can start a box while this computer is off."),
         ],
@@ -105,7 +117,6 @@ pub(crate) fn overview() -> Section {
         "overview",
         "More providers (agentbox)",
         vec![
-            row("agentboxStatus", "agentbox", "Install agentbox, the free open-source command line tool Ghostex uses to run agent sessions in boxes, see its version and whether Docker is running, and run its check."),
             row("agentboxSetUpForMe", "Set it up for me", "Start an agent that installs agentbox, asks which clouds you want, creates the API tokens in your browser, and signs Claude and Codex in for boxes."),
             row("agentboxWhatIsABox", "What is a box?", "A box is an isolated copy of your project where an agent works without touching this computer. Your agent's settings, skills and Codex sign-in go with it, and its web app opens on this computer."),
         ],

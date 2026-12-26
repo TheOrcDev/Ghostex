@@ -7,9 +7,10 @@ use gpui::{
 };
 use gpui_component::h_flex;
 
-/// One segment of [`modal_segmented_control`]: an optional 16px leading icon and the label.
+/// One segment of [`modal_segmented_control`]: an optional 16px leading icon (a computer's carries
+/// its letters) and the label.
 pub(crate) struct ModalSegmentedItem {
-    pub(crate) icon: Option<&'static str>,
+    pub(crate) icon: Option<ComputerGlyph>,
     pub(crate) label: &'static str,
 }
 
@@ -69,7 +70,9 @@ pub(crate) fn modal_segmented_control_with_extras<V: 'static>(
             .aria_toggled(a11y_toggled(pressed))
             .flex_1()
             .flex_basis(px(0.0))
-            .h_full()
+            // A segment with an (i) keeps room for its name and goes to a second line without it.
+            .when(extra.is_some(), |this| this.min_w(px(170.0)))
+            .h(px(MODAL_CONTROL_HEIGHT - 8.0))
             .items_center()
             .justify_center()
             .gap(px(6.0))
@@ -105,7 +108,7 @@ pub(crate) fn modal_segmented_control_with_extras<V: 'static>(
                 on_select(this, index, window, cx);
             })
             .children(item.icon.map(|icon| {
-                modal_icon(icon, 16.0, if pressed { active_text } else { text }).flex_shrink_0()
+                icon.element(16.0, 1.0, hsla(if pressed { active_text } else { text }))
             }))
             .child(ghostex_i18n::tr(item.label))
             .children(extra)
@@ -113,7 +116,8 @@ pub(crate) fn modal_segmented_control_with_extras<V: 'static>(
     h_flex()
         .id(id)
         .w_full()
-        .h(px(MODAL_CONTROL_HEIGHT))
+        .min_h(px(MODAL_CONTROL_HEIGHT))
+        .flex_wrap()
         .items_stretch()
         .gap(px(3.0))
         .p(px(3.0))

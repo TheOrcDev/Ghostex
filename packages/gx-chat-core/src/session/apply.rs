@@ -160,7 +160,7 @@ pub fn apply_state_frame(
                 .resource_index
                 .share_with(|held| held.share_if_equal(index.clone()))
             {
-                *state.session.resource_index = index.into();
+                take_resource_index(state, index.into());
             }
         }
     }
@@ -182,6 +182,9 @@ pub fn apply_state_frame(
     }
     if let Some(prompt) = frame.state.returned_prompt.clone() {
         apply_returned_prompt(state, &prompt);
+    }
+    if let Some(chat) = frame.state.opened_chat.clone() {
+        state.session.opened_chat = Some(chat);
     }
     if !stale_inbox {
         if let Some(threads) = frame.state.coordinator_threads.as_ref() {
@@ -207,6 +210,9 @@ pub fn apply_state_frame(
     if !stale_inbox {
         if let Some(requests) = frame.state.secret_requests.clone() {
             crate::extras::secret_requests::receive(state, requests);
+        }
+        if let Some(asks) = frame.state.owner_asks.clone() {
+            crate::extras::owner_asks::receive(state, asks);
         }
         if let Some(needs_you) = frame.state.needs_you.clone() {
             state.session.needs_you = Some(needs_you);
@@ -323,6 +329,25 @@ fn differs(current: &Option<String>, next: &Option<String>) -> bool {
     matches!((current, next), (Some(current), Some(next)) if current != next)
 }
 
+/// The chat's new index. A page whose answers the user took back since the last one no longer
+/// counts as answered here, whatever this chat saw arrive before.
+fn take_resource_index(
+    state: &mut ChatState,
+    index: crate::questions::resource_index::ResourceIndex,
+) {
+    let before = std::mem::replace(&mut *state.session.resource_index, index);
+    let reopened: Vec<String> = (state.session.resource_index.view())
+        .newly_taken_back(before.view())
+        .cloned()
+        .collect();
+    for id in reopened {
+        state.extras.panels.answered_page_ids.remove(&id);
+        state.extras.panels.pending_page_submits.remove(&id);
+        state.extras.panels.page_question_counts.remove(&id);
+        crate::extras::inbox_catch_up::reopened(&mut state.extras.panels.inbox_catch_up, &id);
+    }
+}
+
 /// CDXC:AgentScreenDetection 2026-09-08 WHY:
 /// Option captures have their own timestamps; a transcript snapshot winning the seed-read race
 /// must not discard terminal evidence.
@@ -386,7 +411,7 @@ pub(crate) fn apply_server_queue_versioned(
         .is_some_and(|known| known != queue)
         || (state.session.server_queue_prompts.is_none()
             && state.session.queue_prompts.as_deref() != Some(queue));
-    let optimistically_diverged = state.composer.queue_mutation.is_none()
+    let optimistically_diverged = state.composer.queue_mutations.is_empty()
         && !crate::questions::inline_answers::has_pending_queue_updates(state)
         && state.session.queue_prompts.as_deref() != Some(queue);
     if !force
@@ -413,8 +438,9 @@ pub(crate) fn apply_server_queue_versioned(
         // heartbeats while ensuring in-flight updates still project any missing edits.
         return false;
     }
-    if state.session.queue_prompts.as_deref() != Some(queue) {
-        *state.session.queue_prompts = Some(queue.to_vec());
+    let shown = crate::composer::queue_press::project(state, queue);
+    if state.session.queue_prompts.as_deref() != Some(shown.as_slice()) {
+        *state.session.queue_prompts = Some(shown);
         state.messages.new_composition_identity();
     }
     crate::questions::inline_answers::on_server_queue_prompts(state);
@@ -923,7 +949,7 @@ pub fn apply_authoritative(
                 .resource_index
                 .share_with(|held| held.share_if_equal(index.clone()))
             {
-                *state.session.resource_index = index.into();
+                take_resource_index(state, index.into());
             }
         }
     }
@@ -944,6 +970,9 @@ pub fn apply_authoritative(
     }
     if let Some(prompt) = result.state.returned_prompt.clone() {
         apply_returned_prompt(state, &prompt);
+    }
+    if let Some(chat) = result.state.opened_chat.clone() {
+        state.session.opened_chat = Some(chat);
     }
     if !stale_inbox {
         if let Some(threads) = result.state.coordinator_threads.clone() {
@@ -966,6 +995,9 @@ pub fn apply_authoritative(
     if !stale_inbox {
         if let Some(requests) = result.state.secret_requests.clone() {
             crate::extras::secret_requests::receive(state, requests);
+        }
+        if let Some(asks) = result.state.owner_asks.clone() {
+            crate::extras::owner_asks::receive(state, asks);
         }
         if let Some(needs_you) = result.state.needs_you.clone() {
             state.session.needs_you = Some(needs_you);

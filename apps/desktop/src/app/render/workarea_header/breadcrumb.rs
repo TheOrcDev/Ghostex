@@ -1,21 +1,27 @@
 //! The header's leading half: the window-control reserve, the panel/navigation controls that used
 //! to open the titlebar's project slot, and the project → session breadcrumb.
 
+use ghostex_gx_core::{ProjectKey, project_sidebar_icon_tile};
+use gpui::AnyElement;
 use gpui::FontWeight;
 use gpui::IntoElement;
-use gpui::ObjectFit;
 use gpui::ParentElement as _;
 use gpui::Styled as _;
 use gpui::StyledImage as _;
 use gpui::div;
-use gpui::img;
 use gpui::prelude::FluentBuilder as _;
 use gpui::px;
 use gpui_component::h_flex;
 
 use crate::app::consts::*;
-use crate::app::helpers::*;
-use crate::*;
+use crate::app::core::*;
+use crate::app::helpers::chrome_palette::*;
+use crate::app::helpers::project::colors::*;
+use crate::app::helpers::titlebar::chrome_colors::*;
+use crate::app::helpers::work_area_frame::*;
+use crate::app::model::agents_terminal_startup::runtime_sessions::*;
+use crate::app::model::runtime_state::*;
+use crate::app::native_sidebar::project_tile::{glass_tile, project_picture};
 
 impl GhostexGpuiApp {
     /// CDXC:Titlebar 2026-09-20 DECISION:
@@ -77,8 +83,7 @@ impl GhostexGpuiApp {
         let project_icon = self
             .latest_sidebar_project_snapshot
             .as_ref()
-            .and_then(|snapshot| snapshot.project_icon_data_url.as_deref())
-            .and_then(gpui_project_icon_image_from_data_url);
+            .and_then(|snapshot| self.workarea_header_project_icon(snapshot));
         // Titles shells and agents set can hold a host, a path or a key: Broadcast mode masks them
         // where they are drawn (CDXC:ScreenshotMode 2026-12-16 in app/screenshot_mode.rs).
         let session_title = self
@@ -108,6 +113,10 @@ impl GhostexGpuiApp {
         // past the tab (`mac_lights_tab_button_x`). While the sidebar slides open the step
         // narrows as the card moves right, and the row holds that x until the card's own edge
         // padding passes it.
+        // At rest beside the rail: on its way there the card's edge padding holds until the step
+        // comes in, and beside the narrow column it is all there is.
+        let beside_rail =
+            self.sidebar_extent_at_rest() == 0.0 && !self.panel_motion.sidebar.frame().animating;
         let leading_inset = match self.work_area_card_notch() {
             Some(notch) => (mac_lights_tab_button_x()
                 - self.sidebar_rail_width()
@@ -118,25 +127,21 @@ impl GhostexGpuiApp {
             // The Floating sidebar layout draws no step, but the floating panel's buttons start
             // past the lights' tab there too (`mac_lights_tab_button_x`), so the bell keeps the
             // same x past the tab, clear of the lights while the panel is open.
-            None if self.sidebar_layout_collapsed() && self.window_lights_in_rail() => {
-                (mac_lights_tab_button_x()
-                    - self.sidebar_rail_width()
-                    - self.work_area_frame_left_gutter(false)
-                    - WORK_AREA_FRAME_BORDER)
-                    .max(WORKAREA_HEADER_EDGE_PADDING)
-            }
+            None if beside_rail && self.window_lights_in_rail() => (mac_lights_tab_button_x()
+                - self.sidebar_rail_width()
+                - self.work_area_frame_left_gutter(false)
+                - WORK_AREA_FRAME_BORDER)
+                .max(WORKAREA_HEADER_EDGE_PADDING),
             // Inside the work area frame's card the header starts one gutter plus the card's 1pt
             // border in from the window's edge, so the inset drops by both and the toggles land at
             // the window x `sidebar_toggle_leading_x` gives.
             // The rail stays left of the card when the sidebar hides (app/sidebar_rail/), and the
             // card starts at its edge with no gutter (`work_area_frame_left_gutter`).
-            None if self.sidebar_layout_collapsed() => {
-                (sidebar_toggle_leading_x(self.window_controls_reserved())
-                    - self.sidebar_rail_width()
-                    - self.work_area_frame_left_gutter(false)
-                    - WORK_AREA_FRAME_BORDER)
-                    .max(WORKAREA_HEADER_EDGE_PADDING)
-            }
+            None if beside_rail => (sidebar_toggle_leading_x(self.window_controls_reserved())
+                - self.sidebar_rail_width()
+                - self.work_area_frame_left_gutter(false)
+                - WORK_AREA_FRAME_BORDER)
+                .max(WORKAREA_HEADER_EDGE_PADDING),
             None => WORKAREA_HEADER_EDGE_PADDING,
         };
         h_flex()
@@ -203,15 +208,8 @@ impl GhostexGpuiApp {
                     .top(px(1.0))
                     .text_size(px(WORKAREA_HEADER_TITLE_TEXT_SIZE))
                     .line_height(px(TITLEBAR_CONTROL_HEIGHT))
-                    .when_some(project_icon, |this, image| {
-                        this.child(
-                            img(image)
-                                .size(px(16.0))
-                                .mr(px(6.0))
-                                .flex_shrink_0()
-                                .rounded(px(4.0))
-                                .object_fit(ObjectFit::Fill),
-                        )
+                    .when_some(project_icon, |this, icon| {
+                        this.child(div().mr(px(6.0)).flex_shrink_0().child(icon))
                     })
                     /*
                     CDXC:Titlebar 2026-09-20 DECISION:
@@ -259,6 +257,23 @@ impl GhostexGpuiApp {
                         )
                     }),
             )
+    }
+
+    /// The icon chosen for the project, as the sidebar draws it.
+    fn workarea_header_project_icon(&self, project: &GpuiProjectSnapshot) -> Option<AnyElement> {
+        let key = project.active_project_id.as_ref();
+        let key = key.and_then(|id| ProjectKey::parse_workspace_project_id(&id.0));
+        let tile = key.and_then(|key| {
+            let machine = self.gx_store.core.presentation().machine(&key.machine)?;
+            project_sidebar_icon_tile(machine, &key.project_id)
+        });
+        let light = chrome_uses_light_appearance();
+        if tile.is_some() {
+            let name = crate::app::screenshot_mode::masked_string(self.project_name.clone());
+            return Some(glass_tile(tile.as_ref(), &name, light, 16.0));
+        }
+        let image = gpui_project_icon_image_from_data_url(project.project_icon_data_url.as_ref()?)?;
+        Some(project_picture(image, light, 16.0))
     }
 
     /// The sidebar's bell, drawn in the header right of Toggle sidebar while the sidebar is hidden

@@ -21,6 +21,56 @@ pub(crate) fn next_page_appearance_devtools_message_id() -> c_int {
 thread_local! {
     /// Set while `create_without_activating_window` runs.
     static CREATING_WITHOUT_ACTIVATION: Cell<bool> = const { Cell::new(false) };
+    /// Set while a `CreatingDrawn` lives.
+    static CREATING_DRAWN: Cell<bool> = const { Cell::new(false) };
+    static NEW_PAGE_FRAME: Cell<Option<NewPageFrame>> = const { Cell::new(None) };
+    /// Set while `create_with_cpu_frames` runs.
+    static CREATING_WITH_CPU_FRAMES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, every page made is drawn by GPUI, whatever Windowless web views says: a view open
+/// in an island, like the island's own pages (CDXC:CefRuntime 2026-12-17 DECISION in
+/// cef/windowless_pages.rs).
+///
+/// CDXC:CefRuntime 2026-12-25 WHY:
+/// The page is made at the size its pane has (`NewPageFrame`), not at 1x1 to be resized a moment later. A page resized while Chromium still owed it its first frame sometimes never got another one: it stayed 1x1 and black for good (3 of 11 relaunches with VS Code in view, Canvas nearly every time). Telling it its size again, or a real resize, did not wake it.
+pub struct CreatingDrawn(bool, Option<NewPageFrame>);
+
+/// Where a page is in its window, and the window's scale.
+pub type NewPageFrame = (Bounds<Pixels>, f32);
+
+impl CreatingDrawn {
+    pub fn start(frame: Option<NewPageFrame>) -> Self {
+        Self(
+            CREATING_DRAWN.with(|flag| flag.replace(true)),
+            NEW_PAGE_FRAME.with(|now| now.replace(frame)),
+        )
+    }
+}
+
+impl Drop for CreatingDrawn {
+    fn drop(&mut self) {
+        CREATING_DRAWN.with(|flag| flag.set(self.0));
+        NEW_PAGE_FRAME.with(|now| now.set(self.1));
+    }
+}
+
+/// Whether a page made now is drawn by GPUI instead of being a child view.
+pub fn new_page_is_drawn() -> bool {
+    CREATING_DRAWN.with(Cell::get) || crate::cef::windowless_pages()
+}
+
+/// Runs `create` with every windowless page it makes on CPU frames: for a page whose GPU frames
+/// never showed (app/element/blank_page.rs). CEF fixes the kind of frames when a page is made.
+pub fn create_with_cpu_frames<R>(create: impl FnOnce() -> R) -> R {
+    let was = CREATING_WITH_CPU_FRAMES.with(|flag| flag.replace(true));
+    let result = create();
+    CREATING_WITH_CPU_FRAMES.with(|flag| flag.set(was));
+    result
+}
+
+pub(super) fn creating_with_cpu_frames() -> bool {
+    CREATING_WITH_CPU_FRAMES.with(Cell::get)
 }
 
 /// Runs `create` with every browser it creates made without activating the window it is put in.
@@ -77,6 +127,7 @@ pub struct CefBrowser {
     pinch_zoom: bool,
     /// Find for a page without a page metadata handler (`set_find_callbacks`).
     find_sink: BrowserFindSink,
+    page_sound: Option<StdRc<page_sound::PageSound>>,
 }
 
 /// The Files embed page (`manage.html?embed=1&path=…`) showing an Excalidraw drawing.
@@ -172,6 +223,7 @@ impl CefBrowser {
         CDXC:SessionChat 2026-11-11 WHY:
         User: "after i open a inline html (ghsotex page) i see it show as collpased to the top left for a split second then return to normal size". A browser made at 1x1 and resized afterwards can hand Chromium a frame from before its real size, which Chromium draws in the view's top-left corner until the next one. A caller that knows where the page goes (the floating page window) passes that frame with the window's scale (`initial_frame`), so Chromium's view starts at its real size; `set_bounds` below then places it exactly, as a paint would. The frame is in points on macOS and in physical pixels on Windows and Linux, as each adapter's `set_native_view_frame` takes it.
         */
+        let initial_frame = initial_frame.or_else(|| NEW_PAGE_FRAME.with(Cell::get));
         let initial_bounds = initial_frame.map_or(
             cef::Rect {
                 x: 0,
@@ -215,6 +267,16 @@ impl CefBrowser {
             }
             window_info
         };
+        #[cfg(target_os = "linux")]
+        struct PendingEmbedHostGuard;
+        #[cfg(target_os = "linux")]
+        impl Drop for PendingEmbedHostGuard {
+            fn drop(&mut self) {
+                platform::discard_pending_embed_host();
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let _pending_embed_host_guard = (!windowless).then_some(PendingEmbedHostGuard);
         /*
         macOS `createBrowserIfNeeded` trusted-clipboard parity: only surfaces
         constructed with a trusted clipboard origin (the code-server editor)
@@ -285,12 +347,23 @@ impl CefBrowser {
         let context_menu_handler = GhostexGpuiContextMenuHandler::new(
             new_browser_route.clone(),
             page_metadata_handler.clone(),
+            profile == crate::app::window::visual_page_modal::VISUAL_PAGE_CEF_PROFILE_ID,
         );
         // Browser pages only: other surfaces keep Alloy's cancel-every-download default.
         let download_handler = page_metadata_handler
             .as_ref()
             .map(|_| GhostexGpuiDownloadHandler::new());
         let app_initiated_close = StdRc::new(Cell::new(false));
+        let page_sound = page_metadata_handler
+            .clone()
+            .map(page_sound::PageSound::new);
+        let mut extra_info = page_sound
+            .as_ref()
+            .and_then(|_| cef::dictionary_value_create());
+        if let Some(extra_info) = &mut extra_info {
+            let key = crate::cef::page_sound_bridge::PAGE_SOUND_EXTRA_INFO_KEY;
+            extra_info.set_bool(Some(&CefString::from(key)), 1);
+        }
         // A windowless page always has one, for its cursor.
         let display_handler = (windowless || page_metadata_handler.is_some()).then(|| {
             GhostexGpuiDisplayHandler::new(
@@ -360,6 +433,7 @@ impl CefBrowser {
                 trusted_clipboard_origin.clone(),
                 page_load_end_handler,
                 app_initiated_close.clone(),
+                page_sound.clone(),
             ))
         } else {
             /*
@@ -407,6 +481,7 @@ impl CefBrowser {
             jsdialog_handler,
             app_initiated_close.clone(),
             windowless.then(|| view.render_handler()),
+            page_sound.clone(),
         ));
         let mut request_context = cef_request_context_for_profile(profile)
             .map_err(|error| format!("failed to create GPUI CEF request context: {error}"))?;
@@ -424,7 +499,7 @@ impl CefBrowser {
             client.as_mut(),
             Some(&creation_url),
             Some(&browser_settings),
-            None,
+            extra_info.as_mut(),
             Some(&mut request_context),
         )
         .ok_or_else(|| {
@@ -458,11 +533,13 @@ impl CefBrowser {
                 uses_system_page_appearance,
                 keyboard_zoom_enabled,
             );
-            if (profile == "session-chat" || profile == "app-modal") && !native_view.is_null() {
-                SYSTEM_APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS.with(|views| {
-                    views.borrow_mut().insert(native_view as usize);
+            if let Some(appearance) = app_page_appearance(profile)
+                && !native_view.is_null()
+            {
+                APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS.with(|views| {
+                    views.borrow_mut().insert(native_view as usize, appearance);
                 });
-                apply_page_color_scheme(&browser, BrowserPageAppearance::System);
+                apply_page_color_scheme(&browser, appearance);
             }
         }
         install_page_input_tracker(&browser);
@@ -503,6 +580,7 @@ impl CefBrowser {
             view,
             pinch_zoom: !pinch_zoom_disabled,
             find_sink,
+            page_sound,
         };
         if let Some((bounds, scale_factor)) = initial_frame {
             created.set_bounds(bounds, scale_factor);
@@ -672,6 +750,56 @@ impl CefBrowser {
     /// drags.
     pub fn offscreen_view(&self) -> &Arc<OffscreenView> {
         &self.view
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.browser.borrow().is_loading() != 0
+    }
+
+    /// Asks a windowless page to draw all of itself again.
+    pub fn draw_again(&self) {
+        let browser = self.browser.borrow();
+        if let Some(host) = browser.host() {
+            host.invalidate(cef::PaintElementType::VIEW);
+            self.view.frame_rate().note_load_activity(&browser);
+        }
+    }
+
+    /// Whether this windowless page (or its docked DevTools) retains CPU/GPU frame buffers.
+    pub fn has_retained_offscreen_frames(&self) -> bool {
+        if !self.windowless {
+            return false;
+        }
+        self.view.frames().has_retained_frame()
+            || self
+                .docked_dev_tools
+                .page()
+                .is_some_and(|(_, view)| view.frames().has_retained_frame())
+    }
+
+    /// Drops retained offscreen CPU/GPU frame buffers for a hidden windowless page (and its docked
+    /// DevTools if open). Returns true if anything was released.
+    pub fn evict_offscreen_frames(&self) -> bool {
+        if !self.windowless {
+            return false;
+        }
+        let mut evicted = self.view.frames().evict();
+        if let Some((_, view)) = self.docked_dev_tools.page() {
+            evicted |= view.frames().evict();
+        }
+        evicted
+    }
+
+    /// Marks any pending offscreen frame wake as seen on this windowless page (and its docked
+    /// DevTools if open) so a subsequent late frame or post-show repaint always wakes the surface.
+    pub fn clear_offscreen_woken(&self) {
+        if !self.windowless {
+            return;
+        }
+        self.view.frames().woken_seen();
+        if let Some((_, view)) = self.docked_dev_tools.page() {
+            view.frames().woken_seen();
+        }
     }
 
     /// The page's CEF browser, for the element's input.
@@ -849,6 +977,9 @@ impl CefBrowser {
         if self.windowless {
             let view_key = host_view_key(&host);
             set_cef_native_view_hidden(view_key, !visible);
+            if !visible {
+                self.view.frames().set_popup(None);
+            }
             /*
             CDXC:CefRuntime 2026-12-09 WHY:
             A hidden windowless page is only marked hidden (`was_hidden`), which stops its painting the way a background tab's stops; its frame rate stays 60. A page off screen used to drop to one frame a second, and Chromium kept that slow tick after the page came back, so a page opened while its project was off screen stayed blank for about two seconds after the switch and its first dropdown click opened nothing until a later frame. Coming back it is told it is shown, then asked for a fresh frame at once.
@@ -865,7 +996,7 @@ impl CefBrowser {
             }
             self.last_visible.set(Some(visible));
             note_page_view_on_screen(self.identifier(), visible);
-            if visible {
+            if visible && !self.is_waiting() {
                 release_held_download(view_key);
             }
             drop(browser);
@@ -874,10 +1005,12 @@ impl CefBrowser {
         }
         let native_view = platform::native_view_ptr(host.window_handle());
         set_cef_native_view_hidden(native_view, !visible);
+        #[cfg(target_os = "linux")]
+        platform::set_native_view_asleep(native_view, !visible);
         platform::set_native_view_visible(native_view, visible && !self.covered.get());
         self.last_visible.set(Some(visible));
         note_page_view_on_screen(self.identifier(), visible && !self.covered.get());
-        if visible {
+        if visible && !self.is_waiting() {
             release_held_download(native_view);
         }
         drop(browser);
@@ -1095,6 +1228,33 @@ impl CefBrowser {
         self.browser.borrow().go_forward();
     }
 
+    /// The page plays on without a sound. Only a Browser page is still muted after it loads another
+    /// document (`PageSound::mute_new_document`).
+    /// The page was opened before the reader gets to it: until then it can ask nothing of the app
+    /// (`page_is_waiting`).
+    pub fn set_waiting(&self, waiting: bool) {
+        note_page_waiting(self.identifier(), waiting);
+        if !waiting
+            && self.last_visible.get() == Some(true)
+            && let Some(host) = self.browser.borrow().host()
+        {
+            release_held_download(host_view_key(&host));
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        page_is_waiting(self.identifier())
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        let browser = self.browser.borrow();
+        if let Some(sound) = &self.page_sound {
+            sound.set_muted(&browser, muted);
+        } else if let Some(host) = browser.host() {
+            host.set_audio_muted(c_int::from(muted));
+        }
+    }
+
     pub fn reload(&self) {
         self.focus();
         let browser = self.browser.borrow();
@@ -1283,6 +1443,20 @@ impl Drop for CefBrowser {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(host) = self.browser.borrow().host() {
+            let native_view = platform::native_view_ptr(host.window_handle());
+            unregister_native_view_browser(native_view);
+            platform::release_native_view(native_view);
+            begin_linux_deferred_close(
+                self.browser.borrow().clone(),
+                self._client.take(),
+                self._request_context.clone(),
+                native_view,
+            );
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(host) = self.browser.borrow().host() {
             #[cfg(not(target_os = "macos"))]
             {
@@ -1314,8 +1488,9 @@ impl Drop for CefBrowser {
             skips DoClose and close_browser is a no-op backstop. Callbacks that
             can fire synchronously in that window (on_before_close) touch only
             thread-local registries, never the gpui App.
-            On Linux release_native_view only unmaps and reparents the embed
-            host; CEF closes its child before on_before_close removes the host.
+            On Linux `begin_linux_deferred_close` above tears down Aura's child
+            window first and then lets CEF close `CefWindowX11` before
+            on_before_close removes the embed host.
             */
             platform::schedule_message_pump_work(0);
         }
@@ -1564,6 +1739,7 @@ pub(crate) fn unregister_native_view_browser(native_view: *mut c_void) {
         .with(|browsers| browsers.borrow_mut().remove(&(native_view as usize)));
     if let Some(closed) = closed {
         note_windowless_page_focus(closed.identifier(), false);
+        note_page_waiting(closed.identifier(), false);
         cef_devtools_relay_browser_closed(closed.identifier());
     }
     KEYBOARD_ZOOM_CEF_NATIVE_VIEWS.with(|views| {
@@ -1572,7 +1748,7 @@ pub(crate) fn unregister_native_view_browser(native_view: *mut c_void) {
     SYSTEM_PAGE_APPEARANCE_CEF_NATIVE_VIEWS.with(|views| {
         views.borrow_mut().remove(&(native_view as usize));
     });
-    SYSTEM_APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS.with(|views| {
+    APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS.with(|views| {
         views.borrow_mut().remove(&(native_view as usize));
     });
     set_cef_native_view_hidden(native_view, false);
@@ -1583,12 +1759,12 @@ pub(crate) fn unregister_native_view_browser(native_view: *mut c_void) {
 
 pub(crate) fn refresh_system_page_appearance_for_native_view(native_view: *mut c_void) -> c_int {
     if !native_view.is_null()
-        && SYSTEM_APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS
-            .with(|views| views.borrow().contains(&(native_view as usize)))
+        && let Some(appearance) = APP_PAGE_APPEARANCE_CEF_NATIVE_VIEWS
+            .with(|views| views.borrow().get(&(native_view as usize)).copied())
         && let Some(browser) = CEF_BROWSERS_BY_NATIVE_VIEW
             .with(|browsers| browsers.borrow().get(&(native_view as usize)).cloned())
     {
-        apply_page_color_scheme(&browser, BrowserPageAppearance::System);
+        apply_page_color_scheme(&browser, appearance);
         return 1;
     }
     if native_view.is_null()

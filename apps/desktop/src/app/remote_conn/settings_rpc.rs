@@ -9,8 +9,13 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::app::helpers::*;
+use crate::app::helpers::board_gxserver::typed_operations::*;
+use crate::app::helpers::os_cli::process_and_constants::*;
+use crate::app::helpers::project::status_indicator::*;
+use crate::app::helpers::remote::ide_open::*;
+use crate::app::helpers::remote::tunnel_and_auth::*;
 use crate::app::window::settings_modal::model::GxserverRpcReply;
+use crate::prelude::*;
 use crate::{GhostexGpuiApp, shared_settings};
 
 /// The keys each remote Settings path may carry, all text but the switches (`fresh`,
@@ -178,9 +183,7 @@ fn coordinator_remote_params(path: &str, params: &Map<String, Value>) -> Option<
         // Copy from <main> (server/src/coordinators/copy_from.rs): the other computer's copyable
         // setup rides in `source`, bounded by the overall size check.
         "/api/copyCoordinatorSettings" => &["op", "source"],
-        "/api/setCoordinatorSettings" => {
-            &["work", "lowUsage", "otherAgent", "weeklyCap", "computer"]
-        }
+        "/api/setCoordinatorSettings" => &["work", "lowUsage", "otherAgent", "computer"],
         "/api/coordinatorWorkMenu" => &[
             "op",
             "kind",
@@ -212,7 +215,6 @@ fn coordinator_remote_params(path: &str, params: &Map<String, Value>) -> Option<
         let allowed = match key.as_str() {
             "work" | "computer" | "trait" => small_object(value),
             "source" => value.is_object(),
-            "weeklyCap" => value.is_null() || value.is_number(),
             "legacyOpen" => value.is_boolean(),
             "tab" => value.is_null() || short(value),
             "favorites" => value

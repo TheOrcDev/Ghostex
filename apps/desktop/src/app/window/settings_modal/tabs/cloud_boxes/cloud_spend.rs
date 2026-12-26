@@ -19,7 +19,7 @@ const ICON_CHART: &str = "modals/settings/chart-bar.svg";
 const ICON_REFRESH: &str = "modals/settings/refresh.svg";
 
 const CAP_KEY: &str = setting_keys::MONTHLY_CAP_USD;
-const IDLE_KEY: &str = setting_keys::IDLE_STOP_MINUTES;
+pub(super) const IDLE_KEY: &str = setting_keys::IDLE_STOP_MINUTES;
 const DELETE_KEY: &str = setting_keys::DELETE_STOPPED_AFTER_DAYS;
 const PHONE_KEY: &str = setting_keys::PHONE_START_ENABLED;
 
@@ -29,7 +29,7 @@ pub(super) fn usd(amount: f64) -> String {
 
 /// The options of a catalog row (the Stop and Delete menus), plus the saved value when it is not
 /// one of them (set with `ghostex settings set`).
-fn row_options(key: &str, saved: &str, unit: &str) -> Vec<SettingOption> {
+pub(super) fn row_options(key: &str, saved: &str, unit: &str) -> Vec<SettingOption> {
     let mut options: Vec<SettingOption> =
         ghostex_settings_catalog::extra_pages(ghostex_settings_catalog::Platform::current())
             .into_iter()
@@ -71,6 +71,9 @@ impl CloudBoxesTab {
         if show("cloudBoxesSpend") {
             rows.push(self.spend_row(p, cx));
         }
+        if show("cloudBoxesDailyLimit") {
+            rows.push(self.limit_row(p, window, cx));
+        }
         if show(CAP_KEY) {
             rows.push(self.cap_row(p, window, cx));
         }
@@ -110,6 +113,9 @@ impl CloudBoxesTab {
                             if line.estimated { "≈" } else { "" },
                             usd(line.usd)
                         );
+                        if let Some(today) = line.today_usd {
+                            text.push_str(&format!(" ({} today UTC)", usd(today)));
+                        }
                         if line.error.is_some() {
                             text.push_str(" (last read)");
                         }
@@ -149,7 +155,7 @@ impl CloudBoxesTab {
             Some(dot),
             ICON_CHART,
             "This month",
-            "Instabox counts everything on that account this month; Boat counts the boxes Ghostex made. A ≈ marks Ghostex's estimate from running time.",
+            "Instabox and Agent 37 count the whole account. Boat counts only Ghostex boxes. A ≈ marks Ghostex's estimate from running time.",
             Some(state),
             vec![refresh],
         )
@@ -237,7 +243,7 @@ impl CloudBoxesTab {
             (
                 IDLE_KEY,
                 "Stop idle boxes after",
-                "With no agent working and no terminal open, a box pauses (Instabox) or stops (Boat). Sending a message wakes it.",
+                "With no agent working and no terminal open, a box pauses (Instabox or Agent 37) or stops (Boat). Sending a message wakes it.",
                 "minutes",
             ),
             (

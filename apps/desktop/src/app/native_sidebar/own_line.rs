@@ -1,6 +1,5 @@
 //! The header of a chat that stands on a line of its own among Ghostex Classic's projects (gx-core
-//! `sidebar_view/placed_chats.rs`), and the mark it shares with the header of a lane of Ghostex Flow
-//! (flow/lane_header.rs).
+//! `sidebar_view/placed_chats.rs`), and its mark.
 
 use std::rc::Rc;
 
@@ -31,9 +30,6 @@ impl GhostexGpuiApp {
         cx: &mut gpui::Context<Self>,
     ) -> Option<LaneHeader> {
         let view = group.lane.clone()?;
-        if !view.plan.among_projects {
-            return None;
-        }
         let shown = view.lead.as_ref()?;
         let row = &shown.row;
         let lead = row.sidebar_session_id.clone();
@@ -43,7 +39,6 @@ impl GhostexGpuiApp {
             title: group.title.clone(),
             ..Default::default()
         };
-        let menu = group.menu.clone();
         let (folds, opens) = (lead.clone(), lead.clone());
         let fold: Fold = Rc::new(move |app, cx| {
             let toggle = json!({ "type": "toggleCoordinator", "sessionId": folds });
@@ -51,22 +46,18 @@ impl GhostexGpuiApp {
         });
         Some(LaneHeader {
             mark: self.lane_mark(group, hovered, !row.is_coordinator, fold, appearance, cx),
-            is_naming: false,
-            drag: Some(("session", lead.clone())),
             focused,
             highlighted: focused || view.holds_focus,
             visible,
-            quiet: false,
-            tooltip: Rc::new(move |_| Some((tooltip.clone(), Vec::new()))),
-            menu: Rc::new(move |_, _| Some(menu.as_ref().clone())),
+            tooltip,
             open: Rc::new(move |app, window, cx| app.open_own_line(&opens, window, cx)),
-            lead: Some(lead),
+            lead,
             view,
         })
     }
 
     /// Opens the chat as a click on its row does (sessions.rs).
-    fn open_own_line(
+    pub(super) fn open_own_line(
         &mut self,
         session_id: &str,
         window: &mut gpui::Window,
@@ -80,9 +71,9 @@ impl GhostexGpuiApp {
     }
 
     /// The crown in the chevron's place (`is_chat`: the icon of a chat), which is the fold's button
-    /// too, since a click on the header opens the coordinator: on hover it turns into the chevron,
-    /// as a coordinator's does among the chats.
-    pub(super) fn lane_mark(
+    /// too, since a click on the header opens the coordinator: on hover it turns into the chevron, as
+    /// a coordinator's does among the chats.
+    fn lane_mark(
         &self,
         group: &NativeSidebarGroup,
         hovered: bool,
@@ -97,10 +88,10 @@ impl GhostexGpuiApp {
         let lead = view.and_then(|view| view.lead.as_ref());
         let plain =
             |icon| titlebar_svg_icon(icon, 15.0 * scale, appearance.muted).into_any_element();
-        let icon = if view.is_some_and(|view| view.holds_focus) && !hovered {
-            threads::contains_active_marker(appearance)
-        } else if hovered && folds {
+        let icon = if hovered && folds {
             threads::coordinator_fold_chevron(group.collapsed, appearance)
+        } else if view.is_some_and(|view| view.holds_focus) && !hovered {
+            threads::contains_active_marker(appearance)
         } else if is_chat {
             plain("titlebar/message.svg")
         } else if let Some(lead) = lead {
@@ -108,7 +99,8 @@ impl GhostexGpuiApp {
         } else {
             plain(threads::COORDINATOR_ROW_ICON)
         };
-        let slot = lane_mark_slot(&group.group_id, scale).child(icon);
+        let slot = lane_mark_slot(&group.group_id, scale);
+        let slot = slot.child(icon);
         if !folds {
             return slot.into_any_element();
         }
@@ -128,7 +120,7 @@ impl GhostexGpuiApp {
     }
 }
 
-pub(super) fn lane_mark_slot(group_id: &str, scale: f32) -> gpui::Stateful<gpui::Div> {
+fn lane_mark_slot(group_id: &str, scale: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(gpui::SharedString::from(format!("lane-crown-{group_id}")))
         .absolute()
@@ -141,7 +133,7 @@ pub(super) fn lane_mark_slot(group_id: &str, scale: f32) -> gpui::Stateful<gpui:
         .rounded(px(4.0 * scale))
 }
 
-pub(super) fn button_hover(appearance: &SidebarAppearance) -> gpui::Hsla {
+fn button_hover(appearance: &SidebarAppearance) -> gpui::Hsla {
     match (appearance.light, appearance.glass) {
         (true, true) => gpui::Hsla::from(gpui::rgb(0xffffff)).opacity(0.85),
         (true, false) => gpui::rgb(0xe4e4e7).into(),

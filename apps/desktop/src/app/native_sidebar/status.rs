@@ -218,7 +218,7 @@ impl TileCounts {
     }
 
     /// The dot's colour: the most urgent state with a session in it.
-    fn color(&self) -> Option<Hsla> {
+    pub(super) fn color(&self) -> Option<Hsla> {
         if self.approval + self.failed > 0 {
             Some(rgb(FAILED_COLOR).into())
         } else if self.question > 0 {
@@ -337,7 +337,7 @@ pub(crate) fn corner_dot(
 /// most urgent dot in front, in the order the Space and computer tiles pick their one dot
 /// (`TileCounts::color`): red > pink > blue > amber > grey. Supersedes the 2026-10-23 order with
 /// the pink dot at the back.
-fn stack_colors(
+pub(crate) fn stack_colors(
     working: bool,
     attention: bool,
     background_work: bool,
@@ -560,6 +560,21 @@ impl OptimisticSidebarPings {
         reporters.retain(|(existing, _)| existing != &view);
         reporters.push((view, count));
         previous != Some(count)
+    }
+
+    /// `view` reports nothing until its next [`Self::set`]. Returns whether it had.
+    pub(crate) fn forget(
+        sidebar_session_id: &str,
+        view: &gpui::WeakEntity<crate::app::native_chat::state::NativeChatView>,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let table = cx.default_global::<Self>();
+        let Some(reporters) = table.by_session.get_mut(sidebar_session_id) else {
+            return false;
+        };
+        let before = reporters.len();
+        reporters.retain(|(existing, _)| existing != view);
+        reporters.len() != before
     }
 
     /// Returns the most recently reported live chat view's optimistic unread-ping count for

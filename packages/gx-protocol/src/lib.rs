@@ -35,6 +35,7 @@ pub mod cloud_box;
 pub mod collab_component;
 pub mod component_signing;
 pub mod coordinator;
+pub mod coordinator_icon;
 pub mod de;
 pub mod delta;
 pub mod download_failure;
@@ -47,12 +48,15 @@ pub mod freefall;
 pub mod git_provider;
 /// Remote screen's status and its `remoteScreenStateChanged` frame; used module-qualified.
 pub mod mac_permissions;
+/// What gxserver says to an answer for an agent's approval that is already over; used module-qualified.
+pub mod over_approval;
 /// Pairing v2 (GitHub #495): device keys, Pending and the three match words; used module-qualified.
 pub mod pairing;
 pub mod peek;
 pub mod plain_ask;
 pub mod plural;
 pub mod presentation;
+pub mod project_icon;
 pub mod remote_screen;
 /// What a viewer is told when a screen could not be shown; used module-qualified.
 pub mod remote_screen_words;
@@ -66,6 +70,8 @@ pub mod snooze;
 pub mod space_icon;
 pub mod starting;
 pub mod storage_component;
+/// The words in front of an agent's suggestions; used module-qualified.
+pub mod suggestion_types;
 pub mod tri;
 pub mod worktree_name;
 
@@ -78,6 +84,7 @@ pub use event::*;
 pub use peek::peek_event_type;
 pub use plural::{plural, plural_word};
 pub use presentation::*;
+pub use project_icon::*;
 pub use rpc::*;
 pub use session_chat_agents::*;
 pub use session_ref::*;

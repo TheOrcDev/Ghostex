@@ -18,7 +18,7 @@ use super::super::super::super::palette::SettingsPalette;
 use super::super::super::super::store::SettingsStore;
 use super::super::{GeneralCx, GeneralTab, save};
 use super::motion::{Layout, Part};
-use super::preview::{PreviewState, WIDTH, preview};
+use super::preview::{FULL_HEIGHT, PreviewState, WIDTH, preview};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -603,6 +603,28 @@ fn layout_rows(
             rows.push(("projectSessionOrder", row));
         }
     }
+    #[cfg(not(ghostex_web))]
+    if g.visible(s, "sidebarWhenClosed") {
+        let picked = g.values.string("sidebarWhenClosed");
+        rows.push((
+            "sidebarWhenClosed",
+            segmented_field(
+                &g.p,
+                "sidebarWhenClosed",
+                RowSpec::new("When the sidebar is closed")
+                    .description("Hide the sidebar fully (the default), or keep a narrow column of your projects beside the icons.")
+                    .modified(g.values.is_modified("sidebarWhenClosed")),
+                Some(reset_key::<GeneralTab>("sidebarWhenClosed")),
+                &g.options("SIDEBAR_WHEN_CLOSED_OPTIONS"),
+                Some(picked.as_str()),
+                None,
+                |page: &mut GeneralTab, next, _window, cx| {
+                    save(page, "sidebarWhenClosed", json!(next), cx)
+                },
+                cx,
+            ),
+        ));
+    }
     // After the Sidebar switch's own rows (Unified's and Project's), so their ↳ sits under it. One list for every
     // computer unless this is on (CDXC:RemoteMachines 2026-11-05 in gx-core
     // sidebar_view/merged.rs).
@@ -739,11 +761,19 @@ fn change_chip(p: &SettingsPalette, part: Part, shown: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// The Settings window's width from which the rows have room beside the preview; under it the
+/// preview is above them, and lower so they keep some of the window.
+const BESIDE_FROM: f32 = 980.0;
+/// The height from which that preview stays in view; in a lower window it scrolls with the rows,
+/// which would have no room under it.
+const PINNED_FROM: f32 = 640.0;
+
 /// The preview and the line under it that names what just changed.
 fn preview_column(
     page: &GeneralTab,
     g: &GeneralCx,
     shown: std::collections::HashMap<Part, bool>,
+    height: f32,
     cx: &mut gpui::App,
 ) -> AnyElement {
     let motion = &page.sidebar_look;
@@ -777,8 +807,9 @@ fn preview_column(
     v_flex()
         .flex_shrink_0()
         .w(px(WIDTH))
+        .max_w_full()
         .gap(px(10.0))
-        .child(preview(&g.p, &state, cx))
+        .child(preview(&g.p, &state, height, cx))
         .child(div().px(px(4.0)).child(caption))
         .into_any_element()
 }
@@ -809,9 +840,29 @@ pub(in super::super) fn sections(
     if page.sidebar_look.animating() {
         window.request_animation_frame();
     }
-    // The preview stays on the left while only the rows and their fold scroll (page.rs).
-    page.pinned = Some(PinnedPreview::Left(preview_column(page, g, shown, cx)));
-    settings_section(&g.p, "", None, None, rows)
-        .map(|section| vec![PageBlock::section(SECTION, section)])
-        .unwrap_or_default()
+    let size = window.viewport_size();
+    let mut blocks = Vec::new();
+    if f32::from(size.width) >= BESIDE_FROM {
+        // The preview stays in view while only the rows and their fold scroll (page.rs).
+        page.pinned = Some(PinnedPreview::Left(preview_column(
+            page,
+            g,
+            shown,
+            FULL_HEIGHT,
+            cx,
+        )));
+    } else {
+        let height = (f32::from(size.height) * 0.35).min(FULL_HEIGHT);
+        let preview = preview_column(page, g, shown, height, cx);
+        if f32::from(size.height) >= PINNED_FROM {
+            page.pinned = Some(PinnedPreview::Top(preview));
+        } else {
+            blocks.push(PageBlock::plain(preview));
+        }
+    }
+    blocks.extend(
+        settings_section(&g.p, "", None, None, rows)
+            .map(|section| PageBlock::section(SECTION, section)),
+    );
+    blocks
 }

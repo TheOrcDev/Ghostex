@@ -28,6 +28,9 @@ pub struct RelayedApprovalsState {
     pub sent: BTreeMap<String, String>,
     /// The last refusal of each card, by key.
     pub errors: BTreeMap<String, String>,
+    /// Open cards gxserver said are over ("Already allowed by Autopilot."), by key, with when each
+    /// was asked: they show nowhere while a frame still lists them.
+    pub over: BTreeMap<String, String>,
     /// A thread's chat: the newest "Approved from <coordinator>" answer seen, by its time and
     /// words, and until when its settled dock row shows (`extras::dock_approvals`).
     pub line_key: Option<String>,
@@ -76,6 +79,9 @@ fn scope_tooltip(kind: &str, label: &str) -> String {
     let lower = label.to_lowercase();
     if kind == "connector" && label == "Always allow" {
         return "Allows this tool in this thread's workspace from now on, so its agents run it without asking. Change it in Settings > Connectors.".to_string();
+    }
+    if kind == "connector" && label == "Always allow everything in this app" {
+        return "Allows this tool's whole app in this thread's workspace from now on. It still asks before it deletes, shares, sends, posts or spends money. Change it in Settings > Connectors.".to_string();
     }
     // A Ghostex command's card (server/src/ghostex_tools/card.rs); its text says what it covers.
     if kind == "connector" && label == "Always allow in this project" {
@@ -325,23 +331,31 @@ pub(crate) fn choices_in(card: &Value, view: CardView) -> Vec<Choice> {
             .and_then(InteractivePrompt::tool_use_id)
             .unwrap_or_default()
             .to_string();
-        let labels: Vec<String> = prompt
+        let options: Vec<(String, String)> = prompt
             .as_ref()
             .and_then(|prompt| prompt.questions().first())
             .map(|question| {
                 question
                     .options
                     .iter()
-                    .map(|option| option.label.clone())
+                    .map(|option| {
+                        (
+                            option.label.clone(),
+                            option.description.clone().unwrap_or_default(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
-        return labels
+        return options
             .into_iter()
             .enumerate()
-            .map(|(index, label)| Choice {
+            .map(|(index, (label, description))| Choice {
                 tone: tone_of(&label, index == 0),
-                tooltip: scope_tooltip(kind, &label),
+                // What the thread's own card says under the answer, else what it changes.
+                tooltip: Some(description.trim())
+                    .filter(|words| !words.is_empty())
+                    .map_or_else(|| scope_tooltip(kind, &label), str::to_string),
                 answer: json!({
                     "kind": "question",
                     "toolUseId": tool_use_id,
@@ -563,6 +577,24 @@ fn body_and_cut(card: &Value) -> (CardBody, Vec<crate::questions::approval_text:
             let asked = prompt
                 .as_ref()
                 .and_then(|prompt| prompt.questions().first());
+            // A safety check's card says it in its own words, with nothing to show as code.
+            if let Some(asked) = asked.filter(|_| {
+                crate::questions::model_switch::is_model_switch(
+                    prompt.as_ref().and_then(InteractivePrompt::tool_use_id),
+                )
+            }) {
+                return (
+                    (
+                        "Safety check".to_string(),
+                        asked.header.clone().unwrap_or_default(),
+                        asked.question.clone(),
+                        String::new(),
+                        String::new(),
+                        Value::Null,
+                    ),
+                    Vec::new(),
+                );
+            }
             let question = asked
                 .map(|question| question.question.clone())
                 .unwrap_or_default();
@@ -815,6 +847,17 @@ fn report_anchors(state: &ChatState) -> BTreeMap<String, String> {
 /// them, CDXC:Coordinators 2026-12-05 in server/src/coordinators/panel.rs). Open ones first, oldest
 /// asked first, then the ended ones, newest first, as gxserver orders each list.
 pub(crate) fn relayed_cards(state: &ChatState) -> Vec<Value> {
+    let over = &state.extras.relayed_approvals.over;
+    let mut cards = listed_cards(state);
+    cards.retain(|card| {
+        text(card, "status") != "open"
+            || over.get(text(card, "key")).map(String::as_str) != Some(text(card, "askedAt"))
+    });
+    cards
+}
+
+/// [`relayed_cards`] as gxserver lists them, with the ones it since said are over.
+fn listed_cards(state: &ChatState) -> Vec<Value> {
     let Some(threads) = state.session.coordinator_threads.as_deref() else {
         return Vec::new();
     };
@@ -839,7 +882,7 @@ pub(crate) fn relayed_cards(state: &ChatState) -> Vec<Value> {
 
 /// The cards, open ones first: `[{ key, projectId, sessionId, threadTitle, kind, status, header,
 /// title, source, code, codePreview, codeMore, codeLabel, reason, choices: [{ label, tone,
-/// tooltip }], note, busy, error, settledTone, settledLead, settledText, settledDetail, settledTime, anchorId }]`.
+/// tooltip, hint }], answerRows, keyed, note, busy, error, settledTone, settledLead, settledText, settledDetail, settledTime, anchorId }]`.
 pub fn project(state: &ChatState, context: &crate::state::ChatContext) -> Value {
     let view = CardView::of(state, context);
     let cards = relayed_cards(state);
@@ -848,6 +891,16 @@ pub fn project(state: &ChatState, context: &crate::state::ChatContext) -> Value 
     }
     let local = &state.extras.relayed_approvals;
     let anchors = report_anchors(state);
+    // The number keys answer one card, the one that waited longest (`relayed_cards`' order).
+    let keyed = cards
+        .iter()
+        .find(|card| {
+            text(card, "status") == "open"
+                && !local.sent.contains_key(text(card, "key"))
+                && answer_rows(card)
+        })
+        .map(|card| text(card, "key").to_string())
+        .unwrap_or_default();
     let cards: Vec<Value> = cards
         .iter()
         .filter(|card| !text(card, "key").is_empty())
@@ -987,6 +1040,8 @@ pub fn project(state: &ChatState, context: &crate::state::ChatContext) -> Value 
                 // A usage limit's ways out are drawn as one pick list with Continue
                 // (`pick_list`); older renderers ignore it and draw the buttons.
                 "pickList": pick_list(card, &choices),
+                "answerRows": answer_rows(card) && !choices.is_empty(),
+                "keyed": status == "open" && key == keyed,
                 "note": if autopilot.is_some() { "" } else { ONLY_YOU },
                 "autopilot": autopilot,
                 "busy": busy,
@@ -1017,8 +1072,22 @@ fn pick_list(card: &Value, choices: &[Choice]) -> bool {
     text(card, "kind") == "account" && choices.len() > 1
 }
 
-/// The short line under a pick-list row: what the choice does.
+/// Whether a card's answers are rows, each with its number and what it covers under it, as the
+/// thread's own card has them. A usage limit has its pick list, a sign-in its buttons and a screen
+/// Ghostex cannot read its keys.
+///
+/// CDXC:Coordinators 2026-12-26 DECISION:
+/// User, of a worker's approval in the Inbox: "i'm not seeing these approval cards like the one you're showing me on my pings/blockers ... i just see approval red one ... coordinator somehow just shows me simplified thingy please fix this". The card that opens from the Inbox, Catch up, the Needs you menu, the thread's report and the phone all show the whole card: what is asked, its command or arguments, and every answer with what it covers. The Inbox's row only says what is asked (CDXC:Inbox 2026-12-26 in `notice_rows`).
+/// SEE-ALSO: apps/desktop/src/app/native_chat/relayed_answers.rs, apps/mobile/app/src/chat/native/cards/ApprovalAnswers.tsx.
+fn answer_rows(card: &Value) -> bool {
+    !matches!(text(card, "kind"), "account" | "signIn" | "screen")
+}
+
+/// The short line under a pick-list row or an answer row: what the choice does.
 fn choice_hint(card: &Value, choice: &Choice) -> String {
+    if answer_rows(card) {
+        return choice.tooltip.clone();
+    }
     if text(card, "kind") != "account" {
         return String::new();
     }
@@ -1184,13 +1253,22 @@ pub(crate) fn open_card_of(state: &ChatState, session_id: &str) -> String {
 }
 
 /// Takes the answer to [`answer`]: applied, keeps "answered here" until gxserver's frame says the
-/// card ended; refused, rolls back the optimistic answer so the card returns open with its error.
-/// `false` when `request_id` is not one.
-pub fn settle(state: &mut ChatState, request_id: u64, answer: Result<&Value, String>) -> bool {
+/// card ended; refused, rolls back the optimistic answer so the card returns open with its error,
+/// or takes the card away when its approval is over. `None` when `request_id` is not one.
+///
+/// CDXC:Coordinators 2026-12-24 WHY: the Inbox row and the pill have no room for a card's error, so a refused Allow there looked like a press that did nothing and was pressed four times. Every refusal is also said in a notice.
+pub fn settle(
+    state: &mut ChatState,
+    request_id: u64,
+    answer: Result<&Value, String>,
+) -> Option<Vec<Effect>> {
+    let (key, label) = state.extras.relayed_approvals.calls.remove(&request_id)?;
+    let asked_at = listed_cards(state)
+        .iter()
+        .find(|card| text(card, "key") == key && text(card, "status") == "open")
+        .map(|card| text(card, "askedAt").to_string());
     let local = &mut state.extras.relayed_approvals;
-    let Some((key, label)) = local.calls.remove(&request_id) else {
-        return false;
-    };
+    let mut effects = Vec::new();
     match answer {
         // A non-final answer (an empty label, [`answer`]) keeps the card open.
         Ok(_) if label.is_empty() => {}
@@ -1204,17 +1282,26 @@ pub fn settle(state: &mut ChatState, request_id: u64, answer: Result<&Value, Str
             } else {
                 message
             };
-            local.errors.insert(key, message);
+            let over = ghostex_gx_protocol::over_approval::is_over(&message);
+            effects.push(Effect::Toast {
+                level: if over { "info" } else { "error" }.to_string(),
+                message: message.clone(),
+            });
+            if !over {
+                local.errors.insert(key, message);
+            } else if let Some(asked_at) = asked_at {
+                local.over.insert(key, asked_at);
+            }
             state.core.request_publish();
         }
     }
-    true
+    Some(effects)
 }
 
 /// Forgets what this client sent for cards gxserver no longer lists open, while preserving any
 /// in-flight call and protecting against older servers that omit `inboxVersion`.
 pub fn receive(state: &mut ChatState) {
-    let open: Vec<String> = relayed_cards(state)
+    let open: Vec<String> = listed_cards(state)
         .iter()
         .filter(|card| text(card, "status") == "open")
         .map(|card| text(card, "key").to_string())
@@ -1238,6 +1325,7 @@ pub fn receive(state: &mut ChatState) {
         }
     }
     local.errors.retain(|key, _| open.contains(key));
+    local.over.retain(|key, _| open.contains(key));
     local.autopilot_left.retain(|key| open.contains(key));
 }
 
@@ -1385,7 +1473,7 @@ mod tests {
             10
         )
         .is_none());
-        assert!(settle(&mut state, 9, Ok(&json!({}))));
+        assert!(settle(&mut state, 9, Ok(&json!({}))).is_some());
         assert_eq!(
             project(&state, &crate::state::ChatContext::default())[0]["status"],
             "answeredHere"

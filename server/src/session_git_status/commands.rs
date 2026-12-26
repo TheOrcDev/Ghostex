@@ -31,23 +31,32 @@ impl SessionGitStatusProber for SystemSessionGitStatusProber {
 
     /// On Windows and macOS the last probe of `cwd` is kept until its folder or its Git folders change (`platform::folder_watch`), since every pass probed every session's folder with up to six git starts.
     fn probe_git(&self, cwd: &str) -> Option<SessionGitProbe> {
+        self.probe_git_with_meta(cwd).map(|(probe, _)| probe)
+    }
+
+    fn probe_git_with_meta(&self, cwd: &str) -> Option<(SessionGitProbe, bool)> {
         // CDXC:MultiRepo 2026-11-27: a folder with several repos (a session folder, or a project
         // folder of repos) shows the sum of its repos' counts, on the session folder's branch.
         if let Some((branch, repos)) = multi_repo_probe_paths(cwd) {
-            let probes: Vec<SessionGitProbe> = repos
+            let probes: Vec<(SessionGitProbe, bool)> = repos
                 .iter()
-                .filter_map(|path| probe_one_git_folder(path))
+                .filter_map(|path| probe_one_git_folder_with_meta(path))
                 .collect();
             if probes.is_empty() {
                 return None;
             }
-            return Some(SessionGitProbe {
-                branch: branch.or_else(|| probes.iter().find_map(|probe| probe.branch.clone())),
-                additions: probes.iter().map(|probe| probe.additions).sum(),
-                deletions: probes.iter().map(|probe| probe.deletions).sum(),
-            });
+            let reused_partial = probes.iter().any(|(_, partial)| *partial);
+            return Some((
+                SessionGitProbe {
+                    branch: branch
+                        .or_else(|| probes.iter().find_map(|(probe, _)| probe.branch.clone())),
+                    additions: probes.iter().map(|(probe, _)| probe.additions).sum(),
+                    deletions: probes.iter().map(|(probe, _)| probe.deletions).sum(),
+                },
+                reused_partial,
+            ));
         }
-        probe_one_git_folder(cwd)
+        probe_one_git_folder_with_meta(cwd)
     }
 
     fn probe_pull_request(&self, cwd: &str, branch: &str) -> Option<SessionPullRequest> {
@@ -242,10 +251,9 @@ pub fn run_project_git_remote_probe_command_with_output(
     cwd: &str,
     args: &[&str],
 ) -> Option<(i32, String, String)> {
-    let mut command = Command::new(crate::platform::git_program::git_for_reads());
+    let mut command =
+        crate::platform::git_program::own_git_command(std::path::Path::new(cwd), args);
     command
-        .args(args)
-        .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
@@ -264,10 +272,9 @@ fn run_git_probe_command_counted(
     abandoned_readers: &'static AtomicUsize,
 ) -> Option<String> {
     // Every probe only reads, so it starts the real git (`git_for_reads`).
-    let mut command = Command::new(crate::platform::git_program::git_for_reads());
+    let mut command =
+        crate::platform::git_program::own_git_command(std::path::Path::new(cwd), args);
     command
-        .args(args)
-        .current_dir(cwd)
         /*
         `git diff` normally refreshes the index, which takes `.git/index.lock`.
         A background probe must never contend with the user's own git, so it
@@ -312,6 +319,7 @@ pub(crate) fn run_glab_command(cwd: Option<&str>, args: &[&str]) -> Option<Strin
     let mut command = Command::new("glab");
     command
         .args(args)
+        .envs(ghostex_paths::git_safety::environment_for_git_users())
         .env("PATH", crate::managed_tools::run::job_path(&[]))
         .env("NO_PROMPT", "true")
         .env("GLAB_NO_PROMPT", "1")
@@ -329,6 +337,7 @@ fn gh_command(cwd: Option<&str>, args: &[&str]) -> Command {
     let mut command = Command::new("gh");
     command
         .args(args)
+        .envs(ghostex_paths::git_safety::environment_for_git_users())
         .env("PATH", crate::managed_tools::run::job_path(&[]))
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_PROMPT_DISABLED", "1")
@@ -398,10 +407,9 @@ fn run_command_bounded_keeping_output(
 /// could not run, timed out or its output was abandoned. For a probe whose non-zero exit is an
 /// answer (`git check-ignore` exits 1 when nothing is ignored, 128 when it failed).
 pub fn run_git_probe_command_with_status(cwd: &str, args: &[&str]) -> Option<(i32, String)> {
-    let mut command = Command::new(crate::platform::git_program::git_for_reads());
+    let mut command =
+        crate::platform::git_program::own_git_command(std::path::Path::new(cwd), args);
     command
-        .args(args)
-        .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0");
     let (status, output) = run_command_bounded_with_status(
@@ -599,7 +607,7 @@ fn multi_repo_probe_paths(cwd: &str) -> Option<(Option<String>, Vec<String>)> {
 /// Fast, canonical-worktree-deduplicated probe of one git folder (pure-Rust `.git` resolution,
 /// memoized `merge-base`, clean-tree diff reuse, and platform/stat-stamp caching).
 pub(crate) fn probe_git_folder_fast(cwd: &str) -> Option<SessionGitProbe> {
-    probe_one_git_folder(cwd)
+    probe_one_git_folder_with_meta(cwd).map(|(probe, _)| probe)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -630,12 +638,16 @@ fn normalize_dirty_paths_for_worktree(
         .collect()
 }
 
-fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
+/// Probes one git folder and returns `(probe, reused_partial_fact)` where `reused_partial_fact`
+/// is true when the answer came from a 10s-capped partial-walk (`!walked_all`) shared worktree
+/// fact and must not be extended into long outer-cache backoff.
+fn probe_one_git_folder_with_meta(cwd: &str) -> Option<(SessionGitProbe, bool)> {
     let layout = match git_stamp::probe_repo_layout(std::path::Path::new(cwd)) {
         git_stamp::RepoLayoutProbe::Found(layout) => layout,
         git_stamp::RepoLayoutProbe::NotARepo => return None,
         git_stamp::RepoLayoutProbe::Unsupported => {
-            return probe_git_status_with(&|args| run_git_probe_command(cwd, args));
+            return probe_git_status_with(&|args| run_git_probe_command(cwd, args))
+                .map(|probe| (probe, false));
         }
     };
     let canonical_cwd_buf = git_stamp::canonical_path_buf(std::path::Path::new(cwd));
@@ -670,7 +682,7 @@ fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
             GitFolders::WithSharedRefs,
         ) {
             Lookup::Kept((kept_gen, answer)) if kept_gen == invalidation_gen => {
-                return Some(answer)
+                return Some((answer, false))
             }
             Lookup::Kept(_) => {
                 cache.invalidate_prefix(&canonical_cwd);
@@ -695,7 +707,7 @@ fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
                 );
             }
         }
-        Some(outcome.probe)
+        Some((outcome.probe, false))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -707,6 +719,7 @@ fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
             dirty_paths: Vec<String>,
             probe: SessionGitProbe,
             probed_at: Instant,
+            expires_at: Option<Instant>,
             unchanged_streak: u32,
         }
 
@@ -739,8 +752,12 @@ fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
                         };
                         Duration::from_secs(secs)
                     };
-                    if entry.probed_at.elapsed() < ttl {
-                        return Some(entry.probe.clone());
+                    let within_ttl = entry.probed_at.elapsed() < ttl
+                        && entry
+                            .expires_at
+                            .is_none_or(|expires_at| Instant::now() < expires_at);
+                    if within_ttl {
+                        return Some((entry.probe.clone(), entry.expires_at.is_some()));
                     }
                 }
             }
@@ -758,41 +775,54 @@ fn probe_one_git_folder(cwd: &str) -> Option<SessionGitProbe> {
             pre.invalidation_gen,
             is_worktree_root,
         )?;
+        let reused_partial_observed_at = outcome.reused_partial_observed_at;
+        let partial_expires_at = reused_partial_observed_at
+            .map(|observed_at| observed_at + git_stamp::PARTIAL_WORKTREE_FACT_MAX_AGE);
+        let can_cache_partial = partial_expires_at.is_none_or(|exp| Instant::now() < exp);
         let observed_paths = normalize_dirty_paths_for_worktree(
             &layout.worktree_root,
             &canonical_cwd_buf,
             outcome.dirty_paths,
         );
-        if let Some((validated_stamp, validated_paths)) =
-            git_stamp::validate_post_read_stamp(&layout, &pre, Some(observed_paths))
-        {
-            let unchanged_streak = match &previous {
-                Some(prev) if stamp_matched && prev.probe == outcome.probe => {
-                    prev.unchanged_streak.saturating_add(1)
-                }
-                _ => 0,
-            };
-            if let Ok(mut map) = cache.lock() {
-                if map.len() >= MAX_ENTRIES && !map.contains_key(&canonical_cwd_buf) {
-                    map.retain(|_, entry| entry.probed_at.elapsed() < UNUSED_EVICT);
-                    if map.len() >= MAX_ENTRIES {
-                        map.clear();
+        if can_cache_partial {
+            if let Some((validated_stamp, validated_paths)) =
+                git_stamp::validate_post_read_stamp(&layout, &pre, Some(observed_paths))
+            {
+                let unchanged_streak = match &previous {
+                    Some(prev)
+                        if partial_expires_at.is_none()
+                            && stamp_matched
+                            && prev.expires_at.is_none()
+                            && prev.probe == outcome.probe =>
+                    {
+                        prev.unchanged_streak.saturating_add(1)
                     }
+                    _ => 0,
+                };
+                let probed_at = reused_partial_observed_at.unwrap_or_else(Instant::now);
+                if let Ok(mut map) = cache.lock() {
+                    if map.len() >= MAX_ENTRIES && !map.contains_key(&canonical_cwd_buf) {
+                        map.retain(|_, entry| entry.probed_at.elapsed() < UNUSED_EVICT);
+                        if map.len() >= MAX_ENTRIES {
+                            map.clear();
+                        }
+                    }
+                    map.insert(
+                        canonical_cwd_buf,
+                        LinuxCachedProbe {
+                            stamp: validated_stamp.full,
+                            walked_all: validated_stamp.walked_all,
+                            invalidation_gen: pre.invalidation_gen,
+                            dirty_paths: validated_paths,
+                            probe: outcome.probe.clone(),
+                            probed_at,
+                            expires_at: partial_expires_at,
+                            unchanged_streak,
+                        },
+                    );
                 }
-                map.insert(
-                    canonical_cwd_buf,
-                    LinuxCachedProbe {
-                        stamp: validated_stamp.full,
-                        walked_all: validated_stamp.walked_all,
-                        invalidation_gen: pre.invalidation_gen,
-                        dirty_paths: validated_paths,
-                        probe: outcome.probe.clone(),
-                        probed_at: Instant::now(),
-                        unchanged_streak,
-                    },
-                );
             }
         }
-        Some(outcome.probe)
+        Some((outcome.probe, reused_partial_observed_at.is_some()))
     }
 }

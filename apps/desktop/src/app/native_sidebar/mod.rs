@@ -15,7 +15,7 @@ mod cloud_box;
 mod collections;
 pub(crate) mod computer_mark;
 mod decorations;
-mod device_checks;
+pub(crate) mod device_checks;
 mod disclosure;
 pub(crate) mod drag;
 mod drag_source;
@@ -52,6 +52,8 @@ pub(crate) use menu_state::{SIDEBAR_MENU_ROW_HEIGHT, SIDEBAR_MENU_SEPARATOR_HEIG
 mod feedback_bar;
 pub(crate) mod menus;
 pub(crate) mod model;
+#[cfg(not(ghostex_web))]
+mod narrow_column;
 pub(crate) mod navigation;
 mod new_session_row;
 pub(crate) mod pending_actions;
@@ -62,6 +64,7 @@ pub(crate) mod project_folders;
 mod project_header;
 pub(crate) mod project_hover;
 pub(crate) mod project_status;
+pub(crate) mod project_tile;
 mod project_tooltip;
 mod rename;
 pub(crate) mod render;
@@ -91,6 +94,7 @@ pub(crate) use threads::OlderThreadsRow;
 pub(crate) mod file_drop;
 mod screenshot_chip;
 pub(crate) mod tooltips;
+mod top_rows;
 #[cfg(not(ghostex_web))]
 pub(crate) mod undo;
 pub(crate) mod unified;

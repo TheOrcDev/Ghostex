@@ -301,9 +301,8 @@ mentions `ghostex-answer:`; older versions show plain links.
   Ghostex versions send a question left blank as `"skipped"` (older ones as
   `null`). Don't add your own "Other" choice.
   A form of two or more questions also ends with a notes box for anything
-  else, so don't add your own "Anything else?" question either. Newer Ghostex
-  versions also have a Skip all button; a question the reader leaves blank
-  arrives as `"skipped"`. Don't add your own Skip choice.
+  else, so don't add your own "Anything else?" question either.
+  A question the reader leaves blank arrives as `"skipped"`. Don't add your own Skip choice.
 - The block is one JSON object whose `"questions"` is a list, even of one
   question: never a bare list of questions, a lone question object, or
   `"questions"` holding one object. Newer Ghostex versions read those
@@ -541,6 +540,9 @@ carry the area, as in the skeleton). `ghostex show --title "…"` overrides
   and what it holds is centred as a group, so a heading lines up with the
   mockup under it. `<gx-wide size="full">` spans the whole window; it is
   rarely needed.
+  Columns you lay out yourself in it must also look right when they wrap to
+  one: size the tracks to the mockup and add `justify-content: center`.
+  `ghostex visual check` fails a wide block whose mockups fill one side only.
 - A mockup keeps its real size: give the mockup itself a fixed width and put
   it inside a `.gx-frame`, which scrolls sideways on a narrow window instead
   of squeezing it. Put notes and captions above or below it, never beside it.
@@ -617,6 +619,24 @@ skip it.
 A file is one page. Both refuse a file that holds a second copy of the page or
 anything after its closing `</html>`, which a script patching the built file
 easily leaves behind. Change the spec and build again instead.
+
+### Section numbers
+
+Ghostex numbers a page's section headings (1, 2, 3) and the headings under
+them (1.1, 2.4), so the reader can write "make 2.4 smaller". Write headings
+without numbers (`<h2>Where it sits</h2>`, `<h3>On a phone</h3>`). Only
+headings have numbers: never type one in front of a bullet, a paragraph, a
+table row or a card, and give a part the reader may want to name a heading.
+
+- `ghostex show` prints the numbers when it publishes, and
+  `ghostex page numbers <page> 2.4` says what one stands for. In a published
+  page's HTML it is the element's `data-gx-n`.
+- A new version of a page (the same file, or `--replaces`) keeps the number of
+  every heading that stayed, also when you reorder sections; new ones get the
+  next free number, and a removed one's number is not used again.
+- Numbers you wrote yourself stay when they count the page's own sections
+  (1. 2. 3., or 1.1 1.2). `data-gx-no-number` on a mockup keeps its headings
+  out of the numbering.
 
 ### No page chrome of your own
 
@@ -857,7 +877,8 @@ carry over automatically). To take back a page that is out of date, with its
 open questions, run `ghostex page retire <page>` (newer Ghostex;
 `ghostex page --help` says how). When the reader asks for edits from a Live
 page's menu or send bar, Ghostex sends `<ghostex-page-change>` with their
-note, picks so far, and the exact `--replaces` command; when they withdraw a
+note, what the section numbers in it stand for, picks so far, and the exact
+`--replaces` command; when they withdraw a
 page, Ghostex delivers `<ghostex-page-withdrawn>` so you stop waiting for its
 answers.
 
@@ -1029,12 +1050,12 @@ and `data-choice` (first bullet below), which gives it a Pick button:
   question, ends the page with
   an "Anything else?" box (the reader can type there and paste or attach images), and adds
   the send bar: a row at the top of the page on a computer, flat on the bottom
-  edge on a phone (above the keyboard while the reader types). It covers nothing, so leave no space for it. Nothing is preselected
+  edge on a phone (above the keyboard while the reader types). On a computer Submit floats at the
+  bottom, in line with the cards' right edge, and the page ends above it, so leave no space for them and put nothing fixed there. Nothing is preselected
   unless you mark it `recommended` or `picked` (the reader can also click a
   pick again to clear it), and a question left blank arrives as `"skipped"` (`null` in older
   Ghostex versions). Don't write your
-  own form, button, "Other" choice, note box or "Anything else?" question. Newer Ghostex versions also add
-  a Skip all button; a skipped question arrives as `"skipped"`.
+  own form, button, "Other" choice, note box or "Anything else?" question.
 - Once sent, the page is locked; opening it again shows the answers and an
   Answered note.
 - Paste the block exactly as `ghostex show` printed it: for a question page it
@@ -1058,6 +1079,11 @@ and `data-choice` (first bullet below), which gives it a Pick button:
   }
   </ghostex-page-answers>
   ```
+- On a page shared through a link the user can put another person's answer on
+  their own page before they send. `answers-from="Q1: Ben's answer; Q2:
+  Chloe's note"` then names whose it was. These are the user's own answers all
+  the same: they chose them. An added note stands under the user's as
+  `Ben: …`.
 
 ### One card on its own
 
@@ -1183,6 +1209,9 @@ argument, `ghostex.submit(answers, onRetry)`, with a message to show each
 time; `ghostex.answered` and `ghostex.answers` tell a reopened page what
 was sent; an element with `data-gx-answered` is where the Answered note goes.
 A page takes one set of answers either way.
+Call it from a button the reader presses. It rejects when they pressed nothing
+in the last few seconds, so a page never answers when it loads, from a timer,
+or because a choice was picked.
 
 What the reader picks and types is kept until they send, also when they close
 and reopen the page: the kit's picks and the value of every named `input`,

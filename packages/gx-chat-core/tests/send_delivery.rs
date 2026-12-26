@@ -234,7 +234,7 @@ fn a_send_ghostex_did_not_answer_goes_again_by_itself_under_the_same_id() {
         assert_eq!(rows.len(), 1, "attempt {attempt}: one row, the same one");
         assert_eq!(rows[0].1["state"], "waiting");
         let why = rows[0].1["waitReason"].as_str().unwrap();
-        assert!(why.starts_with("Couldn't reach Ghostex."), "{why}");
+        assert!(why.starts_with("Ghostex may be restarting."), "{why}");
         assert!(!why.contains("os error"), "no socket words on screen");
         let document = serde_json::to_value(host.core.document()).unwrap();
         assert_eq!(document["sendHeld"], why, "the host's log has the reason");
@@ -265,7 +265,7 @@ fn a_starting_or_busy_ghostex_is_waited_out_too() {
     for (code, says) in [
         ("serverStarting", "Ghostex is starting."),
         ("sendInProgress", "Ghostex is still sending this message."),
-        ("unreachable", "Couldn't reach Ghostex."),
+        ("unreachable", "Ghostex may be restarting."),
     ] {
         let mut host = Host::new();
         host.send("hello", "id-1");
@@ -306,7 +306,7 @@ fn a_send_ghostex_refused_stays_in_the_chat_and_says_why() {
     assert_eq!(rows[0].1["state"], "failed");
     assert_eq!(
         rows[0].1["errorMessage"],
-        "Not sent. The session no longer exists."
+        "Not sent. This chat was closed somewhere else. Pick another one in the sidebar."
     );
     let prompt_id = rows[0].1["promptId"].as_str().unwrap().to_string();
     assert!(prompt_id.starts_with("unsent:"));

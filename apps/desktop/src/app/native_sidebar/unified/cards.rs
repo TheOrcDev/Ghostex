@@ -1,6 +1,7 @@
 //! A Unified sidebar card: the project and the status on top, the title, then the branch, the pull
 //! request and the agent.
 
+use crate::app::native_sidebar::project_tile::project_icon_element;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -191,18 +192,12 @@ pub(super) fn repo_tile(
     show_icon: bool,
     dim: bool,
 ) -> AnyElement {
-    let tile = match card.repo_icon.clone().filter(|_| show_icon) {
-        Some(icon) => gpui::img(icon)
-            .size(px(16.0 * appearance.scale))
-            .flex_shrink_0()
-            .into_any_element(),
-        None => crate::app::native_sidebar::project_header::letter_tile(
-            &card.repo_label,
-            appearance.muted.opacity(0.12),
-            appearance.muted,
-            appearance.scale,
-        ),
-    };
+    let tile = project_icon_element(
+        card.repo_icon.as_ref().filter(|_| show_icon),
+        &card.repo_label,
+        appearance.light,
+        appearance.scale,
+    );
     if dim {
         div().opacity(0.5).child(tile).into_any_element()
     } else {
@@ -464,11 +459,17 @@ impl GhostexGpuiApp {
         let project = crate::app::screenshot_mode::masked_string(card.repo_label.clone());
         let one_line = one_line_cards(hud);
         let title_line_only = card.in_group || one_line;
+        // What is being done to the chat now takes the slot, also under the pointer that asked.
+        let work = card.row.work_in_progress;
         // The strip of the Unified sidebar, or the status when the user turned every button off.
-        let strip = hovered
+        let strip = (hovered && work.is_none())
             .then(|| self.render_unified_card_strip(card, appearance, cx))
             .flatten();
-        let right: AnyElement = if let Some(strip) = strip {
+        let right: AnyElement = if let Some(work) = work {
+            crate::app::native_sidebar::sessions::session_time_label(work.label(), false, scale)
+                .flex_shrink_0()
+                .into_any_element()
+        } else if let Some(strip) = strip {
             strip
         } else {
             super::threads::folded_slot(card, appearance)

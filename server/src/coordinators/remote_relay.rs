@@ -71,7 +71,7 @@ fn peer_watches() -> &'static Mutex<HashMap<SessionKey, PeerWatch>> {
 }
 
 /// The threads here another computer's coordinator asked about lately: the screen-wait pass reads
-/// their screens as it reads this computer's own threads (server/coordinator_runtime.rs).
+/// their screens as it reads this computer's own threads (server/coordinator_runtime/).
 pub fn watched_peer_threads() -> Vec<SessionKey> {
     let now = now_ms();
     let mut watches = peer_watches()
@@ -232,7 +232,9 @@ pub(crate) fn peer_read(thread: SessionKey, session: &Value) -> Value {
         "card": card,
         // Its background job still runs, so its coordinator's computer does not remind it of it.
         "jobRuns": crate::presentation::session_background_work_detected_at(session).is_some()
-            || crate::session_details::native_claude_job_runs(session),
+            || crate::session_details::agent_job_runs(session),
+        // A script it started outside its agent's list, which only its words can tie to its wait.
+        "scriptRuns": state != ThreadState::Working && super::idle_wait::own_script_runs(session),
     })
 }
 
@@ -329,6 +331,11 @@ pub fn note_remote_thread_read(key: &RemoteThreadKey, read: Option<Value>) {
     let mut reads = remote_reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let card_key = |read: Option<&Value>| read.map(|read| read["card"]["key"].clone());
+    let shown = card_key(reads.get(key).map(|(read, _)| read)).unwrap_or_default();
+    if shown != card_key(read.as_ref()).unwrap_or_default() {
+        super::card_wake::thread_card_changed();
+    }
     match read {
         Some(read) => {
             reads.insert(key.clone(), (read, now_ms()));
@@ -364,6 +371,17 @@ pub fn remote_thread_read(key: &RemoteThreadKey) -> Option<Value> {
         .unwrap_or_else(PoisonError::into_inner);
     reads.retain(|_, (_, at)| now - *at < HOLD_MS);
     reads.get(key).map(|(read, _)| read.clone())
+}
+
+/// The threads on other computers whose card shows here.
+pub(crate) fn remote_threads_with_cards() -> std::collections::HashSet<RemoteThreadKey> {
+    remote_reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(_, (read, _))| read["card"].is_object())
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 /// The card the thread `key` on another computer waits on, from the supervisor's last read.

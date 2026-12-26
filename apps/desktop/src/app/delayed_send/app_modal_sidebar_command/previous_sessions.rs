@@ -1,8 +1,15 @@
 //! Previous Sessions commands: the list and transcript sizes, restoring and deleting a previous session, and the retired search-by-text row.
 
-use crate::app::helpers::*;
-use crate::app::model::*;
-use crate::*;
+use crate::app::core::*;
+use crate::app::helpers::project::attach_terminal::*;
+use crate::app::helpers::project::terminal_state_types::*;
+use crate::app::helpers::remote::attach::*;
+use crate::app::helpers::remote::command_action::*;
+use crate::app::helpers::remote::previous_sessions::*;
+use crate::app::helpers::remote::types::*;
+use crate::app::helpers::sidebar::native_action_types::*;
+use crate::app::model::local_workspace_attach::*;
+use crate::app::model::sidebar_bridge_messages::*;
 
 impl GhostexGpuiApp {
     pub(super) fn handle_gpui_app_modal_previous_sessions_command(
@@ -56,14 +63,15 @@ impl GhostexGpuiApp {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string)
                 {
-                    let chat_search_query = command
-                        .get("chatSearchQuery")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|query| !query.is_empty())
-                        .map(str::to_string);
+                    let chat_search_query =
+                        crate::app::session_chat_surfaces::ChatSearchJump::from_command(command);
+                    let text = |key: &str| {
+                        let text = command.get(key)?.as_str()?.trim();
+                        (!text.is_empty()).then(|| text.to_string())
+                    };
                     self.restore_previous_session_from_history_with_search(
                         history_id,
+                        text("title").map(|title| (title, text("agentIcon"))),
                         chat_search_query,
                         false,
                         cx,
@@ -108,7 +116,7 @@ impl GhostexGpuiApp {
         history_id: String,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.restore_previous_session_from_history_with_search(history_id, None, false, cx);
+        self.restore_previous_session_from_history_with_search(history_id, None, None, false, cx);
     }
 
     /// The same for the Undo of a Close.
@@ -118,18 +126,22 @@ impl GhostexGpuiApp {
         cx: &mut gpui::Context<Self>,
     ) {
         let history_id = ghostex_gx_core::session_history_id(session);
-        self.restore_previous_session_from_history_with_search(history_id, None, true, cx);
+        self.restore_previous_session_from_history_with_search(history_id, None, None, true, cx);
     }
 
     fn restore_previous_session_from_history_with_search(
         &mut self,
         history_id: String,
-        chat_search_query: Option<String>,
+        named: Option<(String, Option<String>)>,
+        chat_search_query: Option<crate::app::session_chat_surfaces::ChatSearchJump>,
         undone: bool,
         cx: &mut gpui::Context<Self>,
     ) {
         self.gx_store_forget_closed_session_history_id(&history_id);
         let closed = gpui_session_key_from_history_id(&history_id);
+        let reopening = closed
+            .as_ref()
+            .and_then(|closed| self.gx_store_show_chat_reopening(closed, named, cx));
         let remote_sources = self.connected_gpui_remote_previous_session_sources();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -141,6 +153,7 @@ impl GhostexGpuiApp {
             let Some(restored) = restored else {
                 let notice = ghostex_gx_core::session_link_restore_failed_notice();
                 let _ = this.update(cx, |this, cx| {
+                    this.gx_store_chat_was_made(reopening, None, cx);
                     this.dispatch_gpui_app_modal_toast(
                         "warning",
                         &notice.title,
@@ -152,6 +165,9 @@ impl GhostexGpuiApp {
             };
             let _ = this.update(cx, |this, cx| {
                 let now = restored.session_key();
+                if this.gx_store_chat_was_made(reopening, Some(&now), cx) {
+                    return;
+                }
                 if closed.is_some_and(|closed| this.islands_chat_is_back(&closed, &now, undone, cx))
                 {
                     return;

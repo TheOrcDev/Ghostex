@@ -85,6 +85,8 @@ impl Kind {
 /// What Autopilot remembers about one session.
 #[derive(Default)]
 struct Pilot {
+    /// The alert about the step whose card it holds for the user.
+    alert: autopilot::held::Alert,
     gate: SessionChatTranscriptGate,
     idle_path: coordinators::ThreadTranscriptPath,
     /// Every action taken, for the hourly caps.
@@ -249,6 +251,8 @@ enum Act {
         message: String,
         note: String,
         did: Option<String>,
+        /// The step, when it waits in the user's Inbox from now on.
+        held: Option<super::autopilot_answers::HeldStep>,
     },
     /// Leave its prompt for the user with a note.
     Leave {
@@ -701,6 +705,7 @@ const STALE_DID: &str = "Skipped: the card was already answered, closed or repla
 fn card_gone(error: &str) -> bool {
     let text = error_text(error);
     text == crate::session_chat_send::prompt_changed().message
+        || ghostex_gx_protocol::over_approval::is_over(&text)
         || [
             "changed before your answer",
             "changed before the answer could be sent",
@@ -826,6 +831,9 @@ fn decide(
             PromptAct::Hold { after_ms } => Some(Line::AnswersAt(now + after_ms)),
             PromptAct::Answer { .. } | PromptAct::Decline { .. } => Some(Line::Looking),
             PromptAct::Leave { note } => Some(Line::WontRun(card::wont_run_reason(note))),
+            PromptAct::HoldStep { after_ms, note, .. } => {
+                Some(Line::Held(card::wont_run_reason(note), now + after_ms))
+            }
             PromptAct::Judge { .. } | PromptAct::Check { .. } => Some(Line::Supervisor),
         };
         if let (Some(line), Some(fingerprint)) = (line, fingerprint.as_deref()) {
@@ -835,8 +843,24 @@ fn decide(
             crate::server::republish_session_chat(state, &key.0, &key.1);
             crate::coordinators::republish_relaying_coordinators(state, &key.0, &key.1);
         }
+        let alert = match (&prompt.act, fingerprint.as_deref()) {
+            (PromptAct::HoldStep { step, .. }, Some(card)) => Some((card, step)),
+            _ => None,
+        };
+        // Its own agent sends it again: the card is the one line about it from now on.
+        if let Some((card, step)) = alert.filter(|(card, _)| !pilot.alert.is_about(card)) {
+            autopilot::held::asked_again(state, key, step);
+            pilot.alert.ended(state);
+            pilot.alert.card_waits(state, key, card, step);
+        } else if alert.is_none() && !matches!(prompt.act, PromptAct::Decline { .. }) {
+            pilot.alert.ended(state);
+        }
         let why = pilot.prompts.why.take().unwrap_or_default();
         let act = match prompt.act {
+            PromptAct::HoldStep { after_ms, .. } => {
+                requeue_after(key.clone(), after_ms + 1_000);
+                return None;
+            }
             PromptAct::Wait => return None,
             PromptAct::Hold { after_ms } => {
                 requeue_after(key.clone(), after_ms + 1_000);
@@ -848,11 +872,13 @@ fn decide(
                 message,
                 note,
                 did,
+                held,
             } => Act::Decline {
                 params,
                 message,
                 note,
                 did,
+                held,
             },
             PromptAct::Leave { note } => Act::Leave { note },
             PromptAct::Forms {
@@ -876,6 +902,7 @@ fn decide(
         return decided;
     }
     // Nothing waits on the user: no line to show.
+    pilot.alert.ended(state);
     if crate::autopilot::card::seen(&key.0, &key.1, None) {
         crate::server::republish_session_chat(state, &key.0, &key.1);
         crate::coordinators::republish_relaying_coordinators(state, &key.0, &key.1);
@@ -1273,15 +1300,32 @@ async fn execute(state: Arc<AppState>, memory: Arc<Mutex<Memory>>, plan: Plan) {
             message,
             note,
             did,
+            held,
         } => {
-            let declined = match answer(&state, &key, params).await {
-                Ok(()) => send_after_prompt_closes(&state, &key, message).await,
+            let mut params = params.clone();
+            // Its call or its tool tells the agent who held it (connectors/agent/cards.rs, acp/driver_claude/run.rs).
+            if held.is_some() {
+                params["declinedBy"] = json!("autopilot");
+            }
+            let declined = match answer(&state, &key, &params).await {
+                Ok(()) => {
+                    if let Some(held) = held {
+                        keep_held_step(&state, &memory, &plan, held, note).await;
+                    }
+                    send_after_prompt_closes(&state, &key, message).await
+                }
                 Err(error) => Err(error),
             };
             match declined {
                 Ok(()) => {
                     match did {
                         Some(did) => log(&state, &plan, did, Outcome::Done),
+                        None if held.is_some() => log(
+                            &state,
+                            &plan,
+                            &format!("Held it and told the agent to carry on without it. It waits in your Inbox. Left for you: {note}"),
+                            Outcome::Parked,
+                        ),
                         None => log(
                             &state,
                             &plan,
@@ -1495,6 +1539,7 @@ pub(super) async fn answer_with_picks(
             .and_then(|stored| {
                 crate::session_chat_interactive::parse_stored_session_chat_prompt(&stored)
             })
+            .filter(|prompt| !crate::model_switch_question::is_model_switch_question(prompt))
     };
     if let Some(crate::session_chat_interactive::SessionChatInteractivePrompt::Question {
         questions,
@@ -1577,6 +1622,11 @@ pub(super) async fn answer(
         Err(error_text(&String::from_utf8_lossy(&bytes)))
     };
     if result.is_ok() {
+        if let Some(answered) = params.as_object() {
+            crate::session_chat_send::over_approvals::note_autopilot_answered(
+                &key.0, &key.1, answered,
+            );
+        }
         let mut details = serde_json::Map::new();
         details.insert("projectId".to_string(), json!(key.0));
         details.insert("sessionId".to_string(), json!(key.1));
@@ -1605,6 +1655,26 @@ pub(super) async fn answer(
         );
     }
     result
+}
+
+/// The agent goes on without a step Autopilot held: the step waits in the user's Inbox.
+async fn keep_held_step(
+    state: &Arc<AppState>,
+    memory: &Mutex<Memory>,
+    plan: &Plan,
+    held: &super::autopilot_answers::HeldStep,
+    note: &str,
+) {
+    let alerted = memory.lock().ok().is_some_and(|mut memory| {
+        let pilot = memory.pilots.get_mut(&plan.key);
+        pilot.is_some_and(|pilot| std::mem::take(&mut pilot.alert).went_on())
+    });
+    let (state, key, title) = (state.clone(), plan.key.clone(), plan.title.clone());
+    let (step, waited, note) = (held.step.clone(), held.waited, note.to_string());
+    let _ = tokio::task::spawn_blocking(move || {
+        autopilot::held::keep(&state, &key, &title, &step, &note, waited, alerted);
+    })
+    .await;
 }
 
 fn finish(
@@ -1843,6 +1913,13 @@ mod nudge_due_tests {
     use super::*;
     use crate::server::tests::helpers::test_app_state;
 
+    /// The list of chats Autopilot is about to carry on belongs to the process, and each look
+    /// replaces it, so the tests that look take turns. Hold the guard for the whole test.
+    async fn list_turn() -> tokio::sync::MutexGuard<'static, ()> {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        TURN.lock().await
+    }
+
     /// A running Terminal-based Claude chat whose last turn ended `minutes` ago with `words`.
     fn idle_chat(state: &AppState, folder: &std::path::Path, words: &str, minutes: i64) -> Value {
         idle_chat_after(state, folder, "Build it", words, minutes)
@@ -1927,6 +2004,7 @@ mod nudge_due_tests {
 
     #[tokio::test]
     async fn a_chat_waiting_on_a_background_job_is_not_slept_before_autopilot_carries_it_on() {
+        let _turn = list_turn().await;
         const WAITS: &str = "The build is still running in the background.";
         let temp = tempfile::tempdir().expect("temp dir");
         let state = test_app_state(crate::paths::get_gxserver_paths(Some(
@@ -1974,6 +2052,7 @@ mod nudge_due_tests {
 
     #[tokio::test]
     async fn a_thread_whose_work_is_closed_is_not_reminded_of_a_job() {
+        let _turn = list_turn().await;
         const WAITS: &str = "The build is still running in the background.";
         let temp = tempfile::tempdir().expect("temp dir");
         let state = test_app_state(crate::paths::get_gxserver_paths(Some(

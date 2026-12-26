@@ -12,6 +12,7 @@ pub mod codex_workers;
 pub mod computer_ssh_key;
 pub mod durable_file;
 pub mod folder_below;
+pub mod git_safety;
 pub mod home_layout;
 pub mod loopback_connect;
 pub mod loopback_owner;
@@ -24,6 +25,7 @@ pub mod powershell;
 pub mod same_folder;
 pub mod settings_file;
 pub mod shell_path_line;
+pub mod sleep_watch;
 #[cfg(unix)]
 pub mod socket_waker;
 pub mod tailcat;

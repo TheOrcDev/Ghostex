@@ -1,0 +1,133 @@
+//! The ⋯ (and right-click, and long-press) menu of an Inbox row: one list for every section, client
+//! and card, so an action has the same name and place everywhere. A row says which actions it takes
+//! by its own fields (`reply`, `dismiss`, …); this puts them in order under their headings, and the
+//! renderers look each one's command up in the row again by its `action`.
+//!
+//! CDXC:Coordinators 2026-12-24 DECISION:
+//! User: "pls give me the same 3 dots menu that i have for pings for the review ... make
+//! withdraw/dismiss/ask for changes/reference in chat/copy reference/reply more cohesive it seems
+//! like so many ways to do similar thing". On the options page they picked B, one sorted menu, with
+//! these rows. Pings: Reply, Ask for changes, Mark answered, Snooze, Dismiss, Show in chat, Copy
+//! reference. Review: Approve, Reply, Snooze, Dismiss, Copy reference. Withdraw page, Not needed and
+//! Nothing to check are Dismiss now; Reference in chat and Copy as Markdown are left out of the Inbox
+//! (supersedes the 2026-11-13 decision that asked for Copy as Markdown in this menu, the 2026-11-25
+//! Q4918 word Not needed, and the W770 row Withdraw page of 2026-12-21).
+//! For agents (2026-12-26) shows a finished item's links and numbers on its card; the user's
+//! decision is at `inbox_statuses.rs` `words_of`.
+//! SEE-ALSO: apps/desktop/src/app/native_chat/work_cards/row_parts.rs (`row_menu`),
+//! apps/mobile/app/src/chat/native/cards/workItemParts.tsx (`workMenuRows`), page_menu.rs (the rows of a Live page, which stand
+//! last under Use elsewhere),
+//! packages/gx-core/src/menu_letters.rs (the letters).
+
+use serde_json::{json, Value};
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Shows or hides the row's `detailsBody` on its card.
+pub(super) const FOR_AGENTS: &str = "forAgents";
+
+fn entry(action: &str, label: &str) -> Value {
+    json!({ "action": action, "label": label })
+}
+
+fn for_agents(row: &Value) -> Option<Value> {
+    (!text(row, "detailsBody").is_empty()).then(|| entry(FOR_AGENTS, "For agents"))
+}
+
+/// Puts `menu` on each of `rows`: `[{heading, label} | {action, label}]`.
+pub(super) fn add(rows: &mut [Value]) {
+    for row in rows {
+        row["menu"] = json!(rows_of(row));
+    }
+}
+
+fn rows_of(row: &Value) -> Vec<Value> {
+    let (answer, page) = super::page_menu::row_entries(row);
+    // A settled row only goes back. One about a page has the page's own rows too.
+    if text(row, "kind") == "answered" {
+        let has = |action: &str| row[action].is_object();
+        let mut rows = answer;
+        if has("markUnread") && !page.is_empty() {
+            rows.push(entry("markUnread", "Mark as unread"));
+        }
+        if !page.is_empty() {
+            rows.push(json!({ "heading": true, "label": super::page_menu::ELSEWHERE }));
+        }
+        if has("showInChat") {
+            rows.push(entry("showInChat", "Show in chat"));
+        }
+        if has("markUnread") && page.is_empty() {
+            rows.push(entry("markUnread", "Mark as unread"));
+        }
+        rows.extend(page);
+        rows.extend(for_agents(row));
+        return rows;
+    }
+    let review = super::inbox_review::is_review(row);
+    let has = |key: &str| row[key].is_object();
+    let mut tell = Vec::new();
+    if review {
+        tell.push(entry("approve", "Approve"));
+    }
+    if has("reply") {
+        tell.push(entry("reply", "Reply\u{2026}"));
+    }
+    if has("askForChanges") && !review {
+        tell.push(entry("askForChanges", "Ask for changes\u{2026}"));
+    }
+    if has("markAnswered") {
+        tell.push(entry("markAnswered", "Mark answered"));
+    }
+    let mut off = Vec::new();
+    if has("unsnooze") {
+        off.push(entry("unsnooze", "Unsnooze"));
+    } else if row["snooze"].is_array() {
+        off.push(entry("snooze", "Snooze"));
+    }
+    // A finished item's own word is Seen; one to review is dismissed: nothing of it is approved. So
+    // is a suggestion.
+    if has("seen") {
+        off.push(if review || text(row, "noteKind") == "suggestion" {
+            entry("seen", "Dismiss")
+        } else {
+            entry("seen", "Seen")
+        });
+    } else if has("dismiss") {
+        let label = Some(text(row, "dismissLabel"))
+            .filter(|label| !label.is_empty())
+            .unwrap_or("Dismiss");
+        off.push(entry("dismiss", label));
+    }
+    let mut elsewhere = Vec::new();
+    if !text(row, "command").trim().is_empty() {
+        elsewhere.push(entry("copyCommand", "Copy command"));
+    }
+    if has("showInChat") && !review {
+        elsewhere.push(entry("showInChat", "Show in chat"));
+    }
+    if !page.is_empty() {
+        elsewhere.extend(page);
+    } else if !text(row, "reference").is_empty() || !text(row, "mention").is_empty() {
+        elsewhere.push(entry("copyReference", "Copy reference"));
+    }
+    elsewhere.extend(for_agents(row));
+    let sections = [
+        ("Tell the agent", tell),
+        ("Off my list", off),
+        ("Use elsewhere", elsewhere),
+    ];
+    let headed =
+        !answer.is_empty() || sections.iter().filter(|(_, rows)| !rows.is_empty()).count() > 1;
+    let own = sections
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .flat_map(|(label, rows)| {
+            headed
+                .then(|| json!({ "heading": true, "label": label }))
+                .into_iter()
+                .chain(rows)
+        });
+    answer.into_iter().chain(own).collect()
+}

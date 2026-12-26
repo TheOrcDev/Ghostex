@@ -115,11 +115,10 @@ pub(crate) fn rail_item_icon(key: &str) -> &'static str {
 /// User: "let's please show hotkeys when hovering over the buttons in the rail on the left". A rail
 /// button's tooltip ends with the hotkey of the action its click runs, read from the current
 /// bindings (`titlebar_tooltip_label`), so a rebinding in Settings > Hotkeys shows there and an
-/// unbound one leaves the plain name. Search and Commands use the sidebar's Search and Commands
-/// hotkeys (gx_store/sidebar_list.rs); Toggle sidebar already had its own.
+/// unbound one leaves the plain name. Toggle sidebar already had its own.
 pub(crate) fn rail_item_hotkey(key: &str) -> Option<&'static str> {
     match key {
-        "search" => Some("openSessionSearchPalette"),
+        "search" => Some("openSearch"),
         "commands" => Some("openCommandPalette"),
         "settings" => Some("openSettings"),
         "voiceCall" => Some("toggleVoiceAgent"),
@@ -282,6 +281,10 @@ pub(crate) struct SidebarRailState {
     /// Counts the pointer's moves between halves, so a dwell that ended elsewhere does nothing.
     #[cfg(not(ghostex_web))]
     pub(crate) reveal_generation: u64,
+    /// The sidebar was just closed from the rail, or the column pressed: nothing floats out until
+    /// the pointer has left.
+    #[cfg(not(ghostex_web))]
+    pub(crate) reveal_held: bool,
     /// The rail armed the reveal, so leaving it disarms what it armed.
     #[cfg(not(ghostex_web))]
     pub(crate) reveal_armed: bool,

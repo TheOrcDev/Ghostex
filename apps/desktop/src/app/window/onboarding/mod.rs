@@ -9,7 +9,8 @@
 //! User (onboarding v2 brief; the old flow had "too much on each screen, too much text, too many buttons, overly blue colours, and a right-side split panel with Ghostex graphics"): onboarding is four focused screens with few, big buttons: pick one of four agents as big cards (Next installs it when it is missing, on a "Setting your agents up" screen), sign in to it (its login starts by itself), how agents ask, and You're all set. Explanations sit behind an info icon that shows when the card or row is hovered. No split panel, no artwork, no blue: dark neutral surfaces, cards, buttons and type from `native_modal_kit`, as in Settings and the sidebar. No theme picker: once setup closes, a popup asks "Change how Ghostex looks?" and Yes opens the floating Theme Editor; then a short Live page explains the Ghostex way of working (app/onboarding_wrap_up.rs). More settings opens Settings while onboarding stays where it was (app/native_app_modal_lifecycle.rs). Supersedes the split stage, backdrop, progress dots and lockup (2026-09-12, 2026-09-15), the Welcome and Workspace pages, the intro video (2026-10-01, 2026-12-03), the Preferences step with its look card and Experience preset (2026-09-23 to 2026-11-25), Import chats on a reopen (CDXC:ChatImport 2026-12-06; ☰ Import Chats stays) and the 2026-11-24 streamlined flow.
 //!
 //! Telemetry (`onboarding.step`): `started` in `new()`, `cli_detected` once after a completed scan
-//! finds an installed CLI, `completed` in `finish()`, and `skipped` in `leave()`.
+//! finds an installed CLI, `completed` in `finish()`, and `skipped` in `leave()`, the last two with
+//! the screen setup ended on.
 //! SEE-ALSO: apps/desktop/src/app/onboarding_modal_lifecycle.rs (open, first-run gating, host commands), apps/desktop/src/app/onboarding_wrap_up.rs (the look question and the Live page after setup), apps/desktop/src/bin/native_modal_demo/onboarding.rs (standalone preview).
 mod agent_cli;
 mod finish_step;
@@ -88,7 +89,7 @@ pub(crate) enum FinishTarget {
 /// What setup queued for after it closes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AfterSetup {
-    /// Pair… on the phone step: the Connect a Device window opens as soon as setup closes.
+    /// Pair on the phone step: the Connect a Device window opens as soon as setup closes.
     pub(crate) pair_phone: bool,
 }
 
@@ -154,8 +155,9 @@ pub(crate) enum OnboardingCommand {
         agent_id: String,
         request: AgentCliRequest,
     },
-    /// Zero-PII onboarding funnel milestone (`onboarding.step`).
-    TelemetryStep(&'static str),
+    /// Zero-PII onboarding funnel milestone (`onboarding.step`), with the screen setup ended on
+    /// for `completed` and `skipped`.
+    TelemetryStep(&'static str, Option<&'static str>),
 }
 
 pub(crate) type OnboardingHost = Rc<dyn Fn(OnboardingCommand, &mut App)>;
@@ -179,6 +181,23 @@ pub(crate) enum Screen {
     Done,
 }
 
+impl Screen {
+    /// Its name in `onboarding.step` (`ONBOARDING_SCREENS` in server/src/telemetry/taxonomy.rs).
+    fn telemetry_name(self) -> &'static str {
+        match self {
+            Self::Welcome => "welcome",
+            Self::Look => "look",
+            Self::Pick => "pick_agents",
+            Self::SettingUp => "agent_setup",
+            Self::SignIn => "agent_sign_in",
+            Self::Integrations => "integrations",
+            Self::Migrate => "import_chats",
+            Self::Phone => "phone",
+            Self::Done => "done",
+        }
+    }
+}
+
 /// A line at the bottom of the screen: an install's progress or outcome the app raised while
 /// onboarding is open.
 ///
@@ -192,6 +211,18 @@ struct Notice {
 }
 
 const NOTICE_TIME: Duration = Duration::from_millis(4000);
+
+impl Notice {
+    /// When the notice goes away on its own.
+    fn ends_at(&self) -> Instant {
+        self.shown_at
+            + if self.warning {
+                NOTICE_TIME * 3
+            } else {
+                NOTICE_TIME
+            }
+    }
+}
 
 pub(crate) struct GpuiOnboardingWindow {
     save_progress: Option<fn(Option<SetupProgress>)>,
@@ -238,9 +269,11 @@ pub(crate) struct GpuiOnboardingWindow {
     integrations: integrations::IntegrationsState,
     chats: migrate::ChatsState,
     phone: phone_step::PhoneState,
-    /// Pair… on the phone step's sheet: Connect a Device opens once setup closes.
+    /// Pair on the phone step's sheet: Connect a Device opens once setup closes.
     phone_queued: bool,
     notice: Option<Notice>,
+    /// Redraws the window when the next thing it waits for is due (`wake_when_due`).
+    clock: Option<(Instant, gpui::Task<()>)>,
     closed: bool,
 }
 
@@ -304,6 +337,7 @@ impl GpuiOnboardingWindow {
             phone: Default::default(),
             phone_queued: false,
             notice: None,
+            clock: None,
             closed: false,
         };
         if let Some(saved) = config.resume {
@@ -312,7 +346,7 @@ impl GpuiOnboardingWindow {
             if this.first_run {
                 this.apply_first_run_defaults(cx);
             }
-            this.send(OnboardingCommand::TelemetryStep("started"), cx);
+            this.send(OnboardingCommand::TelemetryStep("started", None), cx);
         }
         this.checkpoint();
         this.send(OnboardingCommand::RescanAgents, cx);
@@ -518,7 +552,10 @@ impl GpuiOnboardingWindow {
         let after = AfterSetup {
             pair_phone: self.phone_queued,
         };
-        self.send(OnboardingCommand::TelemetryStep("completed"), cx);
+        self.send(
+            OnboardingCommand::TelemetryStep("completed", Some(self.screen.telemetry_name())),
+            cx,
+        );
         self.send(OnboardingCommand::Finish(target, after), cx);
     }
 
@@ -544,7 +581,10 @@ impl GpuiOnboardingWindow {
         self.close_intro_video(cx);
         self.reset_permissions_sheet();
         self.closed = true;
-        self.send(OnboardingCommand::TelemetryStep("skipped"), cx);
+        self.send(
+            OnboardingCommand::TelemetryStep("skipped", Some(self.screen.telemetry_name())),
+            cx,
+        );
         self.send(OnboardingCommand::Leave, cx);
     }
 
@@ -577,13 +617,16 @@ impl GpuiOnboardingWindow {
             self.agents_loading = false;
             if !self.cli_detected_reported && self.agents.iter().any(|agent| agent.installed) {
                 self.cli_detected_reported = true;
-                self.send(OnboardingCommand::TelemetryStep("cli_detected"), cx);
+                self.send(OnboardingCommand::TelemetryStep("cli_detected", None), cx);
             }
             self.pick_installed_when_untouched();
             self.checkpoint();
         }
         self.advance_setup(complete, cx);
-        cx.notify();
+        // The scan answers once per agent; the first two screens draw nothing of it.
+        if !matches!(self.screen, Screen::Welcome | Screen::Look) {
+            cx.notify();
+        }
     }
 
     /// A `readSidebarHud { includeAgentRoster }` answer (`None` when it failed). A default agent
@@ -666,12 +709,7 @@ impl GpuiOnboardingWindow {
     /// setup's wait for Ghostex's helper, and the bottom line.
     fn tick(&mut self, now: Instant, cx: &mut Context<Self>) {
         if let Some(notice) = &self.notice
-            && now.saturating_duration_since(notice.shown_at)
-                >= if notice.warning {
-                    NOTICE_TIME * 3
-                } else {
-                    NOTICE_TIME
-                }
+            && now >= notice.ends_at()
         {
             self.notice = None;
         }
@@ -685,13 +723,45 @@ impl GpuiOnboardingWindow {
         }
     }
 
-    /// Whether the clock has anything to wait for, so the window asks for the next frame.
-    fn waiting_on_clock(&self) -> bool {
-        self.notice.is_some()
-            || self.setup.waiting()
-            || self.cli_rows.any_polling()
-            || (self.screen == Screen::SignIn && self.sign_in.next_poll.is_some())
-            || (self.screen == Screen::Integrations && self.integrations.waiting())
+    /// When `tick` next has something to do, if anything waits on the clock.
+    fn next_due(&self) -> Option<Instant> {
+        [
+            self.notice.as_ref().map(Notice::ends_at),
+            self.setup.due(),
+            self.cli_rows.next_poll(),
+            (self.screen == Screen::SignIn)
+                .then(|| self.sign_in.due())
+                .flatten(),
+            (self.screen == Screen::Integrations)
+                .then(|| self.integrations.due())
+                .flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Draws the window again when `tick` next has something to do.
+    ///
+    /// CDXC:Onboarding 2026-12-26 WHY:
+    /// The window used to ask for every display frame while anything waited on the clock, so a notice, an install or a browser sign-in, which look at the time once a second or less, redrew it nonstop: harmless on a graphics card, several processor cores without one.
+    fn wake_when_due(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(due) = self.next_due() else {
+            self.clock = None;
+            return;
+        };
+        if self.clock.as_ref().is_some_and(|(at, _)| *at == due) {
+            return;
+        }
+        let wait = due.saturating_duration_since(now);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.clock = None;
+                cx.notify();
+            });
+        });
+        self.clock = Some((due, task));
     }
 
     fn handle_key_down(
@@ -814,9 +884,7 @@ impl Render for GpuiOnboardingWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         self.tick(now, cx);
-        if self.waiting_on_clock() {
-            window.request_animation_frame();
-        }
+        self.wake_when_due(now, cx);
         let p = self.palette;
         let (body, footer) = match self.screen {
             Screen::Welcome => self.render_welcome(cx),
@@ -836,8 +904,8 @@ impl Render for GpuiOnboardingWindow {
             Screen::Integrations if self.integrations.sheet_open => {
                 Some(self.render_permissions_sheet(cx))
             }
-            Screen::Phone if self.phone.sheet_open => Some(self.render_phone_sheet(cx)),
-            Screen::Welcome if self.video_open => Some(self.render_video_popup(cx)),
+            Screen::Phone if self.phone.sheet_open => Some(self.render_phone_sheet(window, cx)),
+            Screen::Welcome if self.video_open => Some(self.render_video_popup(window, cx)),
             _ => None,
         };
         let pointer = self.render_notification_pointer();
@@ -865,7 +933,7 @@ impl Render for GpuiOnboardingWindow {
                     .px(px(48.0))
                     .pt(px(36.0))
                     .pb(px(28.0))
-                    .children(self.screen_icon().map(|icon| {
+                    .children(self.screen_icon(window).map(|icon| {
                         div()
                             .flex_none()
                             .mb(px(16.0))
@@ -899,9 +967,12 @@ impl Render for GpuiOnboardingWindow {
 
 impl GpuiOnboardingWindow {
     /// The large icon over the screen's title.
-    fn screen_icon(&self) -> Option<AnyElement> {
+    fn screen_icon(&self, window: &Window) -> Option<AnyElement> {
         let p = &self.palette;
         Some(match self.screen {
+            Screen::Welcome if window.viewport_size().height < px(welcome::ICON_FROM) => {
+                return None;
+            }
             Screen::Welcome => ui::app_icon(p, 88.0, false),
             Screen::Look => ui::step_icon(p, "modals/settings/palette.svg"),
             Screen::Pick => ui::step_icon(p, "modals/settings/sparkles.svg"),

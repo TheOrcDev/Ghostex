@@ -30,7 +30,8 @@ pub(super) fn monthly_cap_usd(state: &AppState) -> Option<f64> {
 pub(super) fn read_spend(state: &AppState) -> CloudSpend {
     let month = super::time::this_month();
     let providers = store::read_spend(&state.paths, &month).unwrap_or_default();
-    let total_usd = providers.iter().map(|line| line.usd).sum();
+    // The sum of nothing is -0.0, which reads as "$-0.00".
+    let total_usd = providers.iter().map(|line| line.usd).sum::<f64>() + 0.0;
     let cap_usd = monthly_cap_usd(state);
     CloudSpend {
         month,
@@ -69,6 +70,7 @@ fn line(
     CloudSpendLine {
         provider,
         usd,
+        today_usd: None,
         scope,
         read_at: Some(super::time::now_iso()),
         estimated,
@@ -220,6 +222,28 @@ pub(super) fn refresh(state: &AppState) {
                         CloudSpendScope::GhostexBoxes,
                         false,
                         Some(message),
+                    ),
+                }
+            }
+            CloudProviderId::Agent37 => {
+                let Ok(key) = super::connect::provider_key(&state.paths, &provider) else {
+                    continue;
+                };
+                let today = super::time::now_iso()[..10].to_string();
+                use ghostex_gx_cloud::agent37;
+                match call(agent37::usage(&key, &today), |r| {
+                    agent37::parse_usage(r, &today)
+                }) {
+                    Ok((usd, daily)) => CloudSpendLine {
+                        today_usd: Some(daily),
+                        ..line(provider.clone(), usd, CloudSpendScope::Account, false, None)
+                    },
+                    Err(e) => line(
+                        provider.clone(),
+                        last_read_usd(state, &provider),
+                        CloudSpendScope::Account,
+                        false,
+                        Some(e.message),
                     ),
                 }
             }

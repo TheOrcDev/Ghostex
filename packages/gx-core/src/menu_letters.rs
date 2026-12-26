@@ -5,7 +5,7 @@
 //! User, of the underlined letters and a picture of Slack's menu: "I prefer how these guys do it honestly", and of the mockup: "if we have arrow for sub menu then all the hotkeys need to shift so they all align on the right there". So the letter stands at the right of the row in gray instead of underlined in its label, a row with a hotkey of its own shows only that, and a menu with an arrow in any row keeps the arrow's column in every row.
 //! SEE-ALSO: the menus that draw and read these letters: apps/desktop/src/app/helpers/menu_letters.rs
 //! (drawing), native_sidebar/menus.rs, native_chat/option_menu/render.rs, context_menu.rs,
-//! native_chat/coordinator_board.rs and window/visual_page_modal/more_menu_panel.rs.
+//! native_chat/coordinator_board/ and window/visual_page_modal/more_menu_panel.rs.
 
 use serde_json::Value;
 
@@ -16,11 +16,13 @@ use serde_json::Value;
 const COMMON_ACTIONS: &[(&[&str], &str)] = &[
     // What the user named, and what every list of things to handle has.
     (&["snooze", "unsnooze"], "s"),
-    (&["dismiss", "dismiss the decision", "not needed"], "d"),
+    (&["dismiss", "dismiss the decision"], "d"),
     (&["seen"], "e"),
     (&["archive"], "v"),
     (&["done", "mark done", "mark thread done"], "dn"),
     (&["mark answered"], "a"),
+    // Never in one menu with Mark answered: Review's and Pings' own.
+    (&["approve"], "a"),
     (&["mark unread", "mark as unread"], "u"),
     (&["mark read", "mark as read"], "r"),
     // The clipboard and text.
@@ -33,6 +35,7 @@ const COMMON_ACTIONS: &[(&[&str], &str)] = &[
             "copy url",
             "copy link address",
             "copy address",
+            "copy command",
         ],
         "c",
     ),
@@ -45,13 +48,9 @@ const COMMON_ACTIONS: &[(&[&str], &str)] = &[
     (&["undo"], "u"),
     (&["redo"], "r"),
     // Names, places and marks.
+    // Edit Project keeps the letter it had as Rename Project; E is Sleep's in the same menu.
     (
-        &[
-            "rename",
-            "rename project",
-            "rename group",
-            "rename worktree",
-        ],
+        &["rename", "rename group", "rename worktree", "edit project"],
         "r",
     ),
     (&["pin", "pin tab", "pin selected", "pin sessions"], "p"),
@@ -122,9 +121,9 @@ const COMMON_ACTIONS: &[(&[&str], &str)] = &[
     (&["reference in chat", "reference in session"], "i"),
     (&["show in chat", "add to chat"], "h"),
     (&["ask for changes", "ask the agent"], "k"),
-    (&["withdraw page"], "w"),
     (&["export page"], "e"),
     (&["share link"], "l"),
+    (&["take back answer", "put answer back"], "b"),
     (&["reset zoom"], "r"),
     // The header's ⋯ menu.
     (&["work"], "w"),
@@ -186,13 +185,6 @@ const COMMON_ACTIONS: &[(&[&str], &str)] = &[
     (&["tomorrow"], "t"),
     (&["next week"], "n"),
     (&["pick a date"], "p"),
-    // The Copy submenu.
-    (&["ghostex session id", "session id"], "i"),
-    (&["session link"], "l"),
-    (&["ghostex details"], "d"),
-    (&["branch name"], "b"),
-    (&["pr link"], "p"),
-    (&["issue link"], "s"),
     // Last, so an action always wins a letter over the row that only opens further rows.
     (&["more"], "m"),
 ];
@@ -225,17 +217,26 @@ pub struct MenuLetter {
 /// The letter each of a menu's rows gets, `None` for one that has none: a rare action, and the
 /// entries that are no action (`None` in `labels`). No two rows share a letter.
 pub fn menu_letters(labels: &[Option<MenuLabel<'_>>]) -> Vec<Option<MenuLetter>> {
-    let mut letters = vec![None; labels.len()];
+    letters_beside(labels, vec![None; labels.len()])
+}
+
+/// The same for a menu where some rows have a letter of their own already (`letters`), which they
+/// keep and no other row gets.
+fn letters_beside(
+    labels: &[Option<MenuLabel<'_>>],
+    mut letters: Vec<Option<MenuLetter>>,
+) -> Vec<Option<MenuLetter>> {
     let mut rows: Vec<(usize, usize, MenuLabel<'_>)> = labels
         .iter()
         .enumerate()
+        .filter(|(row, _)| letters[*row].is_none())
         .filter_map(|(row, label)| {
             let label = (*label)?;
             Some((common_action(label.english)?, row, label))
         })
         .collect();
     rows.sort_by_key(|(action, row, _)| (*action, *row));
-    let mut taken = Vec::new();
+    let mut taken: Vec<char> = letters.iter().flatten().map(|own| own.letter).collect();
     for (action, row, label) in rows {
         // A translated label may hold none of the action's letters; it takes one of its own then.
         let own = (label.drawn != label.english)
@@ -320,10 +321,18 @@ impl MenuRowLetters {
                     .map(|(english, drawn)| MenuLabel { english, drawn })
             })
             .collect();
+        // A row that names its letter itself (sidebar_menu `MenuItem::letter`).
+        let own = entries
+            .iter()
+            .map(|(_, _, entry)| {
+                let letter = entry["letter"].as_str().and_then(pressed_letter)?;
+                Some(MenuLetter { letter })
+            })
+            .collect();
         Self {
             rows: entries
                 .iter()
-                .zip(menu_letters(&labels))
+                .zip(letters_beside(&labels, own))
                 .filter_map(|((row, tile, entry), letter)| {
                     Some(RowLetter {
                         row: *row,
@@ -432,26 +441,24 @@ mod tests {
     fn an_inbox_row_has_a_letter_on_every_action() {
         assert_eq!(
             marked(&[
-                "Show in chat",
-                "Mark answered",
-                "Dismiss",
-                "Snooze",
+                "Reply…",
                 "Ask for changes…",
-                "Withdraw page",
-                "Copy as Markdown",
+                "Mark answered",
+                "Snooze",
+                "Dismiss",
+                "Copy command",
+                "Show in chat",
                 "Copy reference",
-                "Reference in chat",
             ]),
             [
-                "S[h]ow in chat",
-                "Mark [a]nswered",
-                "[D]ismiss",
-                "[S]nooze",
+                "[R]eply…",
                 "As[k] for changes…",
-                "[W]ithdraw page",
-                "Copy as [M]arkdown",
+                "Mark [a]nswered",
+                "[S]nooze",
+                "[D]ismiss",
+                "[C]opy command",
+                "S[h]ow in chat",
                 "Cop[y] reference",
-                "Reference [i]n chat",
             ]
         );
     }
@@ -483,7 +490,7 @@ mod tests {
         ]);
         // A project's.
         all_have_their_own(&[
-            "Rename Project",
+            "Edit Project",
             "Add Worktree",
             "Copy Path",
             "Open Folder",
@@ -597,6 +604,20 @@ mod tests {
         for key in ["1", "enter", "f1", "", "ß", "/"] {
             assert_eq!(pressed_letter(key), None, "{key}");
         }
+    }
+
+    #[test]
+    fn a_row_keeps_the_letter_it_names() {
+        let rows = [
+            json!({"label": "Copy"}),
+            json!({"label": "Antigravity Session ID", "letter": "c"}),
+            json!({"label": "Ghostex Details", "letter": "d", "disabled": true}),
+            json!({"label": "Dismiss"}),
+        ];
+        let letters = MenuRowLetters::new(&rows, str::to_string);
+        assert_eq!(letters.picks('c'), Some((1, None)));
+        assert_eq!(letters.letter(0, None), None, "C is taken");
+        assert_eq!(letters.picks('d'), None, "nobody else gets a dead letter");
     }
 
     #[test]

@@ -390,6 +390,7 @@ pub(crate) fn kill_all_tracked_zmx_sessions(state: &AppState) -> ZmxStopAllCount
         killed: 0,
         skipped: 0,
     };
+    crate::zmx::wait_for_all_pending_teardowns();
     let Ok(db) = open_gxserver_database(&state.paths) else {
         return counts;
     };
@@ -402,7 +403,16 @@ pub(crate) fn kill_all_tracked_zmx_sessions(state: &AppState) -> ZmxStopAllCount
             .get("lifecycleState")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if matches!(lifecycle_state, "stopped" | "sleeping") {
+        let has_kill_error = session
+            .pointer("/providerState/killError")
+            .and_then(Value::as_str)
+            .is_some_and(|error| !error.trim().is_empty());
+        let skip = match lifecycle_state {
+            "stopped" => !has_kill_error,
+            "sleeping" => !has_kill_error && !crate::zmx::sleeping_row_still_runs(&session),
+            _ => false,
+        };
+        if skip {
             counts.skipped += 1;
             continue;
         }
@@ -418,11 +428,21 @@ pub(crate) fn kill_all_tracked_zmx_sessions(state: &AppState) -> ZmxStopAllCount
             project_id: project_id.to_string(),
             session_id: session_id.to_string(),
         };
-        match crate::zmx::kill_and_cache_session_provider(&repository, &lifecycle, "sleeping") {
+        let target_lifecycle = if lifecycle_state == "stopped" {
+            "stopped"
+        } else {
+            "sleeping"
+        };
+        match crate::zmx::kill_and_cache_session_provider_sync(
+            &repository,
+            &lifecycle,
+            target_lifecycle,
+        ) {
             Ok((kill, _)) if kill.killed => counts.killed += 1,
             _ => counts.failed += 1,
         }
     }
+    crate::zmx::wait_for_all_pending_teardowns();
     counts
 }
 
@@ -643,7 +663,7 @@ pub(crate) fn zmx_error_response(
 }
 
 pub(crate) async fn handle_renderer_command_http(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     caller: &crate::security::Principal,
     endpoint_path: String,
     request_id: String,
@@ -899,6 +919,11 @@ pub(crate) async fn handle_renderer_command_http(
         }
     }
     let background_toast_action = background_open.then(|| action.clone());
+    let settings_before = if action == "updateSettingsPatch" {
+        crate::agent_controls::settings_before(state, caller, payload.get("patch")).await
+    } else {
+        None
+    };
     let answer = if action == "updateSettingsPatch" {
         save_settings_patch(state, payload, timeout_ms).await
     } else {
@@ -912,6 +937,9 @@ pub(crate) async fn handle_renderer_command_http(
                 message: error.message,
             })
     };
+    if let (Some(before), Ok(_)) = (settings_before, &answer) {
+        before.saved(state).await;
+    }
     if let Some((kind, url)) = &logged_open {
         crate::browser_agent_limits::record_agent_open(
             *kind,

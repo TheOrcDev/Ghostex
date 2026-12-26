@@ -1,27 +1,42 @@
 //! A page's right-click menu, and the rows an island's own menu has for its page.
 
 use ghostex_islands_core::ContentId;
-use gpui::{Context, Window, point, px};
+use gpui::{Context, Entity, Window, point, px};
 use serde_json::{Value, json};
 
 use super::page_bar::PageWish;
 use super::pages::PageKey;
 use crate::GhostexGpuiApp;
-use crate::app::helpers::*;
+use crate::app::browser_tab_sound::mute;
+use crate::app::element::cef_surface::CefSurface;
 use crate::app::window::GpuiTitlebarPopupKind;
 use crate::app::workspace_reconcile::browser_page_gpui_context_menu;
 use crate::cef;
 
 /// What an island's menu can do with its page, by what a picked row says.
-const ROWS: [(&str, &str, &str); 4] = [
-    ("history", "History", "history"),
-    ("copyAddress", "Copy address", "copy"),
-    ("openOutside", "Open in default browser", "external-link"),
-    ("openInClassic", "Open in Classic", "app-window"),
-];
+const HISTORY: (&str, &str, &str) = ("history", "History", "history");
+pub(super) const OPEN_OUTSIDE: &str = "Open in default browser";
+const OUTSIDE: (&str, &str, &str) = ("openOutside", OPEN_OUTSIDE, "external-link");
 
-pub(super) fn page_rows(page: ContentId, row: impl Fn(&str, &str, Value) -> Value) -> Vec<Value> {
-    let rows = ROWS.iter();
+/// `outside`: the default browser can open the page, and no button in the bar does.
+///
+/// CDXC:Islands 2026-12-25 DECISION:
+/// User, of these rows: "remove open in classic please and copy address and make open in default browser a button".
+///
+/// CDXC:Islands 2026-12-25 WHY:
+/// The button is right after the address, where Classic's toolbar has its own. Where none is drawn (a narrow bar, a tab in the background, the overview) this row is the only way, so it stays there.
+pub(super) fn page_rows(
+    page: ContentId,
+    muted: bool,
+    outside: bool,
+    row: impl Fn(&str, &str, Value) -> Value,
+) -> Vec<Value> {
+    let mute = match muted {
+        true => ("toggleMuted", "Unmute tab", "volume"),
+        false => ("toggleMuted", "Mute tab", "volume-off"),
+    };
+    let outside = outside.then_some(OUTSIDE);
+    let rows = [HISTORY].into_iter().chain(outside).chain([mute]);
     rows.map(|(does, label, icon)| row(label, icon, json!({ "do": does, "content": page.0 })))
         .collect()
 }
@@ -29,9 +44,8 @@ pub(super) fn page_rows(page: ContentId, row: impl Fn(&str, &str, Value) -> Valu
 pub(super) fn wish_of_row(does: &str) -> Option<PageWish> {
     Some(match does {
         "history" => PageWish::History,
-        "copyAddress" => PageWish::CopyAddress,
+        "toggleMuted" => PageWish::ToggleMuted,
         "openOutside" => PageWish::OpenOutside,
-        "openInClassic" => PageWish::OpenInClassic,
         _ => return None,
     })
 }
@@ -61,9 +75,15 @@ impl GhostexGpuiApp {
         }
     }
 
-    pub(super) fn copy_island_page_address(&mut self, page: &PageKey, cx: &mut Context<Self>) {
-        if let Some(tab) = self.island_page_tab(page) {
-            gpui_copy_to_clipboard(gpui::ClipboardItem::new_string(tab.url.clone()), cx);
+    pub(super) fn toggle_island_page_muted(
+        &mut self,
+        page: &PageKey,
+        surface: Option<&Entity<CefSurface>>,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.browser_tabs_of_mut(&page.project);
+        if let Some(muted) = tabs.and_then(|tabs| tabs.toggle_tab_muted(page.tab)) {
+            mute(surface, muted, cx);
         }
     }
 

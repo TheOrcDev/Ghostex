@@ -143,9 +143,9 @@ impl NativeChatView {
         });
     }
 
-    /// The reader sent the modal's own form (Send, Skip all or their keys): watch its call.
+    /// The reader sent the modal's own form (Send or its key): watch its call.
     pub(super) fn note_resource_modal_send(&mut self, action: &serde_json::Value) {
-        if !matches!(action["type"].as_str(), Some("formSend" | "formSkipAll")) {
+        if action["type"].as_str() != Some("formSend") {
             return;
         }
         let form = text(action, "form");
@@ -263,7 +263,7 @@ impl NativeChatView {
         let missing = text(&modal, "missing");
         let loading = modal["loading"] == true;
         // No "Go to chat": nothing the reader clicks scrolls the chat to a question any more
-        // (gx-chat-core questions/open_questions.rs `show`).
+        // (gx-chat-core questions/open_questions/jumps.rs `show`).
         let header = div()
             .flex_shrink_0()
             .h(px(HEADER_HEIGHT * s))
