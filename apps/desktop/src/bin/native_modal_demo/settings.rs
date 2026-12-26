@@ -370,6 +370,12 @@ pub(super) fn open(demo: &super::DemoEnv, cx: &mut App) {
                     .detach();
                     return;
                 }
+                if air()
+                    && let Some(answer) = settings_sync::main_computer_stand_in(&path, &params)
+                {
+                    cx.defer(move |cx| reply(Ok(answer), cx));
+                    return;
+                }
                 if path == "/api/telemetryPreview" {
                     let result = telemetry_preview_demo(&host_state, &host_settings.borrow());
                     cx.defer(move |cx| reply(Ok(result), cx));
@@ -696,6 +702,12 @@ pub(super) fn open(demo: &super::DemoEnv, cx: &mut App) {
         settings_f2::gxserver_rpc_available(&state) || settings_f1::gxserver_rpc_available(&state)
     };
     request.preview_state = (!state.is_empty()).then(|| state.clone());
+    request.air = air();
+    let (base_width, base_height) = if request.air {
+        super::native_modal_kit::simple_settings_base_size()
+    } else {
+        (SETTINGS_MODAL_WIDTH, SETTINGS_MODAL_HEIGHT)
+    };
     // `GHOSTEX_NATIVE_MODAL_DEMO_GLASS=1`: the frosted palette the app passes under window glass
     // (a translucent fill stands in for the blurred one).
     let palette = if super::env("GHOSTEX_NATIVE_MODAL_DEMO_GLASS") == "1" {
@@ -713,11 +725,11 @@ pub(super) fn open(demo: &super::DemoEnv, cx: &mut App) {
     };
     let width = super::env("GHOSTEX_NATIVE_MODAL_DEMO_SETTINGS_WIDTH")
         .parse::<f32>()
-        .unwrap_or(SETTINGS_MODAL_WIDTH);
+        .unwrap_or(base_width);
     // `GHOSTEX_NATIVE_MODAL_DEMO_SETTINGS_HEIGHT=<points>`: taller, so a whole page fits one capture.
     let height = super::env("GHOSTEX_NATIVE_MODAL_DEMO_SETTINGS_HEIGHT")
         .parse::<f32>()
-        .unwrap_or(SETTINGS_MODAL_HEIGHT);
+        .unwrap_or(base_height);
     let (window, view) = super::open_settings_dialog_window(
         width,
         height,
@@ -729,6 +741,11 @@ pub(super) fn open(demo: &super::DemoEnv, cx: &mut App) {
     for payload in EARLY_PAYLOADS.with(|early| std::mem::take(&mut *early.borrow_mut())) {
         deliver(&slot, payload, cx);
     }
+}
+
+/// `GHOSTEX_NATIVE_MODAL_DEMO_AIR=1`: the state's page as Gx Air's simple settings draw it.
+fn air() -> bool {
+    super::env("GHOSTEX_NATIVE_MODAL_DEMO_AIR") == "1"
 }
 
 /// Standalone preview of the compact draggable floating Theme Editor (`GHOSTEX_NATIVE_MODAL_DEMO=theme-editor`),
