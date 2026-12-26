@@ -55,6 +55,8 @@ pub(crate) struct CoordinatorBoardView {
     /// `APPROVAL_ARM_MS` after it appears (work_actions.rs `approval_armed`).
     pub(in crate::app::native_chat) approval_seen:
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, web_time::Instant>>>,
+    /// The threads' approvals whose answers are drawn here (relayed_answers.rs).
+    pub(in crate::app::native_chat) relayed_seen: super::super::relayed_answers::RelayedSeen,
     /// Where the window header's Work button was painted (the app's, set every frame): the
     /// floating card opens under it (work_topic.rs).
     pub(in crate::app::native_chat) header_anchor:
