@@ -451,6 +451,8 @@ pub struct ProjectContextView {
     pub icon_data_url: Option<String>,
     /// The letter or icon chosen for it, which its row draws in place of that picture.
     pub icon_tile: Option<ghostex_gx_protocol::ProjectIconTile>,
+    /// The colour chosen for its ghost in Gx Air, which nothing of Gx Max draws.
+    pub ghost_color: Option<String>,
     pub discovered_icon_data_url: Option<String>,
     pub diff_stats: ProjectDiffStats,
     pub worktree: Option<WorktreeView>,
@@ -1215,6 +1217,8 @@ pub struct SessionRow {
     /// `isMainCoordinator`): its row shows the quiet "Main" tag, and its menu offers no
     /// "Make main coordinator".
     pub is_main_coordinator: bool,
+    /// What this coordinator said last (`lastMessage`), and when if known; Gx Air's sidebar shows it.
+    pub last_message: Option<(String, Option<i64>)>,
     /// The coordinator this session is a thread of: on the same machine, or (for a thread a
     /// coordinator started on another computer) the coordinator's machine. A session linked to a
     /// lead (`lead_linked`) carries its lead here, so it nests the same way.
@@ -1352,6 +1356,13 @@ impl SessionRow {
             (&self.key, &self.coordinator_parent),
             (Some(key), Some(parent)) if key.machine != parent.machine
         )
+    }
+
+    /// When the user last wrote to it, in milliseconds.
+    pub fn user_wrote_ms(&self) -> Option<i64> {
+        self.last_user_message_at
+            .as_deref()
+            .and_then(super::text::parse_iso_ms)
     }
 
     /// The compact countdown a row draws instead of its relative time, at the host's clock.
